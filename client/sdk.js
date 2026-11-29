@@ -1,0 +1,557 @@
+// Telix platform SDK.
+//
+// Builds "your devices on one network, wherever they are" on top of the mesh:
+//   • a personal web: your own devices, paired by QR code or link, kept in sync
+//   • friends: other people's webs you've connected with
+//   • presence: which of them are online right now
+//   • messaging and file streams between them, encrypted end to end
+//
+//   import { Telix } from "./sdk.js";
+//   const telix = await Telix.start({ owner: "Ada", device: "Ada's iPad" });
+//   const { url } = telix.createInvite("device");        // show as QR / link
+//   telix.addEventListener("change", render);            // devices, friends, presence
+//   telix.addEventListener("file", (e) => save(e.detail.blob, e.detail.name));
+//   telix.sendFile(deviceIdOrFriendWebId, file);
+//   telix.sendText(deviceIdOrFriendWebId, "copied text");  // shared clipboard
+//   telix.addEventListener("text", (e) => show(e.detail.text));
+//
+// No accounts: a device is its key pair, and trust comes from pairing.
+
+import { Mesh } from "./telix.js";
+import { b64u, fromB64u } from "./kademlia.js";
+import { Transfers } from "./streams.js";
+import { AIClient } from "./ai.js";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const randomToken = (n = 16) => b64u(crypto.getRandomValues(new Uint8Array(n)));
+const INVITE_TTL_MS = 15 * 60_000;
+const PAIR_TIMEOUT_MS = 25_000;
+const MAX_NAME = 40;
+const ID_RE = /^[A-Za-z0-9_-]{16,32}$/;
+const CAPS = ["ai", "drop-folder"]; // things a device can offer its owner
+export const MAX_TEXT = 64 * 1024;  // shared clipboard: characters per item
+
+const cleanName = (s, fallback = "") =>
+  (typeof s === "string" ? s.replace(/[\u0000-\u001f]/g, "").trim().slice(0, MAX_NAME) : "") || fallback;
+
+function cleanDevices(list, limit = 50) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const d of list.slice(0, limit)) {
+    if (!d || typeof d.id !== "string" || !ID_RE.test(d.id) || seen.has(d.id)) continue;
+    seen.add(d.id);
+    const caps = Array.isArray(d.caps) ? CAPS.filter((c) => d.caps.includes(c)) : [];
+    out.push(caps.length ? { id: d.id, name: cleanName(d.name, "Device"), caps } : { id: d.id, name: cleanName(d.name, "Device") });
+  }
+  return out;
+}
+
+function cleanFriends(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 200).flatMap((f) => {
+    if (!f || typeof f.webId !== "string" || !ID_RE.test(f.webId)) return [];
+    const devices = cleanDevices(f.devices);
+    return devices.length ? [{ webId: f.webId, name: cleanName(f.name, "Friend"), devices }] : [];
+  });
+}
+
+// ---------- storage ----------
+
+/** Key-value store in IndexedDB (the default in browsers). */
+export function idbStore(dbName = "telix") {
+  const run = (mode, op) => new Promise((resolve, reject) => {
+    const open = indexedDB.open(dbName, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("kv");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const req = op(open.result.transaction("kv", mode).objectStore("kv"));
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    };
+  });
+  return {
+    get: (k) => run("readonly", (s) => s.get(k)),
+    set: (k, v) => run("readwrite", (s) => s.put(v, k)),
+  };
+}
+
+export function memoryStore() {
+  const m = new Map();
+  return { get: async (k) => m.get(k), set: async (k, v) => { m.set(k, v); } };
+}
+
+/** A friendly default name for this device, e.g. "iPad" or "Mac". */
+export function guessDeviceName() {
+  const ua = globalThis.navigator?.userAgent ?? "";
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && globalThis.navigator?.maxTouchPoints > 1)) return "iPad";
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? "Android phone" : "Android tablet";
+  if (/Macintosh|Mac OS X/.test(ua)) return "Mac";
+  if (/Windows/.test(ua)) return "Windows PC";
+  if (/CrOS/.test(ua)) return "Chromebook";
+  if (/Linux/.test(ua)) return "Linux computer";
+  return "This device";
+}
+
+// ---------- invites ----------
+
+/** Read an invite from a URL or its #join=… fragment. Returns null if invalid. */
+export function parseInvite(text) {
+  try {
+    const m = String(text).match(/#?join=([A-Za-z0-9_-]+)/);
+    if (!m) return null;
+    const p = JSON.parse(dec.decode(fromB64u(m[1])));
+    if (!["device", "friend"].includes(p.k) || !ID_RE.test(p.i) || typeof p.t !== "string") return null;
+    return { kind: p.k, inviter: p.i, token: p.t, name: cleanName(p.n, "Someone") };
+  } catch {
+    return null;
+  }
+}
+
+// ---------- the platform ----------
+
+export class Telix extends EventTarget {
+  /**
+   * Join the Telix web as this device.
+   * @param {object} [o]
+   * @param {string} [o.url]      bridge URL (default: this site)
+   * @param {string} [o.owner]    your name, shown to friends
+   * @param {string} [o.device]   this device's name
+   * @param {object} [o.store]    { get, set } persistence (default IndexedDB)
+   */
+  /**
+   * onLoad(telix): called once your saved devices and friends are loaded, before
+   * any network: a UI can show them straight away (as offline) while Telix connects.
+   * onProgress({ stage, linked, want }): start-up stages, see Mesh "progress" events.
+   */
+  static async start({
+    url = globalThis.location?.origin, network = "main", owner, device, keys = null,
+    store = typeof indexedDB !== "undefined" ? idbStore() : memoryStore(), meshOptions = {},
+    onLoad = null, onProgress = null,
+  } = {}) {
+    keys ??= await store.get("keys").catch(() => null);
+    if (!keys) {
+      keys = await Mesh.generateKeys();
+      await store.set("keys", keys).catch(() => {});
+    }
+    const mesh = new Mesh({ url, network, keys, ...meshOptions });
+    const t = new Telix(mesh, store);
+    t.state = await store.get("state").catch(() => null);
+    if (onProgress) mesh.addEventListener("progress", (e) => onProgress(e.detail));
+    if (onLoad && Array.isArray(t.state?.devices)) {
+      mesh.id = (await mesh.identity()).id;
+      try { onLoad(t); } catch (err) { console.error(err); }
+    }
+    mesh.addEventListener("message", (e) => t._onMessage(e.detail));
+    for (const ev of ["presence", "peer", "peer-left"]) mesh.addEventListener(ev, () => t._presence());
+    await mesh.start();
+    t._init({ owner, device });
+    t._ready = true;
+    await t._save(false);
+    t._presence();
+    return t;
+  }
+
+  constructor(mesh, store) {
+    super();
+    this.mesh = mesh;
+    this.store = store;
+    this.invites = new Map();  // token -> { kind, expires }
+    this.pairing = new Map();  // token -> { inviter, resolve, reject }
+    this._online = new Set();
+    this._ops = new Map();     // op name -> handler(from, data, relation)
+    this.transfers = new Transfers(this);
+  }
+
+  /** Extension point: handle a message type from your devices and friends.
+   *  Apps and services (like AI) register their own ops here. */
+  onOp(op, handler) {
+    this._ops.set(op, handler);
+  }
+
+  /** Announce what this device offers its owner, e.g. ["ai"]. */
+  async setCaps(caps) {
+    const me = this.state.devices.find((d) => d.id === this.mesh.id);
+    const next = CAPS.filter((c) => caps.includes(c));
+    if (JSON.stringify(me.caps ?? []) === JSON.stringify(next)) return;
+    if (next.length) me.caps = next; else delete me.caps;
+    await this._save(true);
+  }
+
+  /** Use AI running on one of your devices (one that offers "ai"). */
+  ai(deviceId) {
+    return new AIClient(this, deviceId);
+  }
+
+  // ---------- who's who ----------
+
+  get me() {
+    const d = this.state.devices.find((x) => x.id === this.mesh.id);
+    return { id: this.mesh.id, name: d?.name ?? "", owner: this.state.owner, webId: this.state.webId };
+  }
+
+  isOnline(id) {
+    return id === this.mesh.id || this._online.has(id);
+  }
+
+  /** Your devices, this one first. */
+  devices() {
+    return this.state.devices
+      .map((d) => ({ ...d, me: d.id === this.mesh.id, online: this.isOnline(d.id) }))
+      .sort((a, b) => Number(b.me) - Number(a.me) || Number(b.online) - Number(a.online));
+  }
+
+  friends() {
+    return this.state.friends.map((f) => {
+      const devices = f.devices.map((d) => ({ ...d, online: this.isOnline(d.id) }));
+      return { webId: f.webId, name: f.name, devices, online: devices.some((d) => d.online) };
+    });
+  }
+
+  /** Who a peer is to us: { kind: "device" } | { kind: "friend", friend } | null */
+  relation(id) {
+    if (this.state.devices.some((d) => d.id === id)) return { kind: "device" };
+    const friend = this.state.friends.find((f) => f.devices.some((d) => d.id === id));
+    return friend ? { kind: "friend", friend } : null;
+  }
+
+  /** A display name for any device we know, e.g. "iPad" or "Ada's Mac". */
+  nameOf(id) {
+    const d = this.state.devices.find((x) => x.id === id);
+    if (d) return d.name;
+    for (const f of this.state.friends) {
+      const fd = f.devices.find((x) => x.id === id);
+      if (fd) return fd.name.toLowerCase().startsWith(f.name.toLowerCase()) ? fd.name : `${f.name}'s ${fd.name}`;
+    }
+    return id.slice(0, 6);
+  }
+
+  async setNames({ owner, device } = {}) {
+    if (owner !== undefined) this.state.owner = cleanName(owner, this.state.owner);
+    if (device !== undefined) {
+      const me = this.state.devices.find((d) => d.id === this.mesh.id);
+      if (me) me.name = cleanName(device, me.name);
+    }
+    await this._save(true);
+  }
+
+  async forgetDevice(id) {
+    if (id === this.mesh.id) return;
+    this.state.devices = this.state.devices.filter((d) => d.id !== id);
+    await this._save(true);
+  }
+
+  async removeFriend(webId) {
+    this.state.friends = this.state.friends.filter((f) => f.webId !== webId);
+    await this._save(true);
+  }
+
+  // ---------- pairing ----------
+
+  /** An invite link for a new device of yours ("device") or a friend ("friend").
+   *  The secret lives in the #fragment, which browsers never send to servers.
+   *  Keep this device online until it's used; it works once, for 15 minutes. */
+  createInvite(kind = "device", base = globalThis.location ? location.origin + location.pathname : "https://telix.tech/") {
+    if (!["device", "friend"].includes(kind)) throw new Error("kind must be device or friend");
+    const token = randomToken();
+    const expires = Date.now() + INVITE_TTL_MS;
+    this.invites.set(token, { kind, expires });
+    const payload = { k: kind, i: this.mesh.id, t: token, n: this.state.owner || this.me.name };
+    return { kind, token, expires, url: `${base}#join=${b64u(enc.encode(JSON.stringify(payload)))}` };
+  }
+
+  cancelInvite(token) {
+    this.invites.delete(token);
+  }
+
+  /** Use an invite (from parseInvite). Resolves { kind, name } once paired. */
+  async acceptInvite(invite, { owner, device } = {}) {
+    if (!invite) throw new Error("That invite link isn't valid.");
+    if (invite.inviter === this.mesh.id) throw new Error("That's this device's own invite. Open it on another device.");
+    if (owner !== undefined || device !== undefined) {
+      if (owner !== undefined) this.state.owner = cleanName(owner, this.state.owner);
+      const me = this.state.devices.find((d) => d.id === this.mesh.id);
+      if (me && device !== undefined) me.name = cleanName(device, me.name);
+      await this._save(false);
+    }
+    // A direct thread first makes the handshake (and later drops) quicker.
+    await Promise.race([this.mesh.connect(invite.inviter), new Promise((r) => setTimeout(r, 8000))]);
+
+    const result = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pairing.delete(invite.token);
+        reject(new Error("The other device didn't answer. Keep Telix open on it and try again."));
+      }, PAIR_TIMEOUT_MS);
+      this.pairing.set(invite.token, {
+        inviter: invite.inviter,
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+    });
+    this._op(invite.inviter, {
+      op: "pair", token: invite.token, kind: invite.kind,
+      webId: this.state.webId, owner: this.state.owner,
+      devices: this.state.devices, friends: this.state.friends,
+    });
+    return result;
+  }
+
+  // ---------- messaging and files ----------
+
+  /** Send app data to one of your devices or a friend's device. */
+  send(to, data) {
+    if (!this.relation(to)) return false;
+    return this._op(to, { op: "app", data });
+  }
+
+  /** Send a file to one of your devices (by device ID) or a friend (by webId:
+   *  goes to whichever of their online devices accepts first). */
+  sendFile(target, file) {
+    const { ids, name } = this._targets(target);
+    this._dial(ids);
+    return this.transfers.send(ids, file, name);
+  }
+
+  /** Shared clipboard: send a piece of text to one of your devices or a friend.
+   *  Returns the number of devices it was sent to. */
+  sendText(target, text) {
+    if (typeof text !== "string" || !text.length) throw new Error("Nothing to send");
+    if (text.length > MAX_TEXT) throw new Error(`Text is too long (limit ${MAX_TEXT / 1024}k characters)`);
+    const { ids } = this._targets(target);
+    let n = 0;
+    for (const id of ids) if (this._op(id, { op: "text", text, at: Date.now() })) n++;
+    return n;
+  }
+
+  /** Device IDs for a device ID or a friend's webId (their online devices). */
+  _targets(target) {
+    const own = this.state.devices.find((d) => d.id === target);
+    if (own) return { ids: [own.id], name: own.name };
+    const friend = this.state.friends.find((f) => f.webId === target);
+    if (!friend) throw new Error("Unknown device or friend");
+    return { ids: friend.devices.filter((d) => this.isOnline(d.id)).map((d) => d.id), name: friend.name };
+  }
+
+  /** Connect on demand: open direct threads for a transfer; idle ones close later. */
+  _dial(ids) {
+    for (const id of ids) if (id !== this.mesh.id) this.mesh.connect(id).catch?.(() => {});
+  }
+
+  // ---------- internals ----------
+
+  _op(to, body) {
+    return this.mesh.send(to, { telix: 1, ...body });
+  }
+
+  _init({ owner, device }) {
+    if (!this.state || !Array.isArray(this.state.devices)) {
+      this.state = { v: 1, updated: Date.now(), webId: randomToken(), owner: "", devices: [], friends: [] };
+    }
+    if (owner !== undefined) this.state.owner = cleanName(owner, this.state.owner);
+    let me = this.state.devices.find((d) => d.id === this.mesh.id);
+    if (!me) {
+      me = { id: this.mesh.id, name: guessDeviceName() };
+      this.state.devices.unshift(me);
+    }
+    if (device !== undefined) me.name = cleanName(device, me.name);
+  }
+
+  async _save(bump) {
+    if (bump) {
+      this.state.v++;
+      this.state.updated = Date.now();
+    }
+    await this.store.set("state", this.state).catch(() => {});
+    this._watch();
+    this._emit("change");
+    if (bump) this._pushState();
+  }
+
+  /** Share our state with our other devices, and our roster with friends. */
+  _pushState() {
+    for (const d of this.state.devices) {
+      if (d.id !== this.mesh.id && this.isOnline(d.id)) this._op(d.id, { op: "state", state: this.state });
+    }
+    const roster = { op: "roster", webId: this.state.webId, owner: this.state.owner, devices: this.state.devices };
+    for (const f of this.state.friends) {
+      for (const d of f.devices) if (this.isOnline(d.id)) this._op(d.id, roster);
+    }
+  }
+
+  /** Tell the bridge whose comings and goings we care about: our devices and friends'. */
+  _watch() {
+    const ids = [
+      ...this.state.devices.map((d) => d.id),
+      ...this.state.friends.flatMap((f) => f.devices.map((d) => d.id)),
+    ].filter((id) => id !== this.mesh.id).sort();
+    const key = ids.join(",");
+    if (key === this._watchKey) return;
+    this._watchKey = key;
+    this.mesh.watch?.(ids);
+  }
+
+  _presence() {
+    if (!this._ready) return; // events during mesh start-up; we catch up after _init
+    const contacts = [
+      ...this.state.devices.map((d) => d.id),
+      ...this.state.friends.flatMap((f) => f.devices.map((d) => d.id)),
+    ];
+    const now = new Set(contacts.filter((id) => id !== this.mesh.id && this.mesh.isOnline(id)));
+    const fresh = [...now].filter((id) => !this._online.has(id));
+    this._online = now;
+    const roster = { op: "roster", webId: this.state.webId, owner: this.state.owner, devices: this.state.devices };
+    for (const id of fresh) {
+      const rel = this.relation(id);
+      if (rel?.kind === "device") this._op(id, { op: "state", state: this.state });
+      else if (rel?.kind === "friend") this._op(id, roster);
+    }
+    this._emit("change");
+  }
+
+  _emit(type, detail) {
+    this.dispatchEvent(new CustomEvent(type, { detail }));
+  }
+
+  async _onMessage({ from, data }) {
+    if (!this._ready || !data || data.telix !== 1 || typeof data.op !== "string") return;
+    const rel = this.relation(from);
+    switch (data.op) {
+      case "pair": return this._onPair(from, data);
+      case "paired": return this._onPaired(from, data);
+      case "pair-fail": {
+        const w = this.pairing.get(data.token);
+        if (w && w.inviter === from) {
+          this.pairing.delete(data.token);
+          w.reject(new Error("That invite has expired or was already used. Ask for a new one."));
+        }
+        return;
+      }
+      case "state": if (rel?.kind === "device") await this._onState(data.state); return;
+      case "roster": if (rel?.kind === "friend") await this._onRoster(rel.friend, from, data); return;
+      case "app": if (rel) this._emit("message", { from, data: data.data, name: this.nameOf(from) }); return;
+      case "text":
+        if (rel && typeof data.text === "string" && data.text.length <= MAX_TEXT) {
+          this._emit("text", { from, text: data.text, name: this.nameOf(from), kind: rel.kind, at: Date.now() });
+        }
+        return;
+      default: {
+        const handler = this._ops.get(data.op);
+        if (handler) return handler(from, data, rel);
+        this.transfers._onOp(from, data, rel);
+      }
+    }
+  }
+
+  async _onPair(from, data) {
+    const inv = this.invites.get(data.token);
+    if (!inv || inv.expires < Date.now() || inv.kind !== data.kind) {
+      this._op(from, { op: "pair-fail", token: data.token });
+      return;
+    }
+    this.invites.delete(data.token); // one use only
+    const theirDevices = cleanDevices(data.devices);
+    const theirName = theirDevices.find((d) => d.id === from)?.name ?? "Device";
+
+    if (data.kind === "device") {
+      if (!this.state.devices.some((d) => d.id === from)) this.state.devices.push({ id: from, name: theirName });
+      this._mergeFriends(cleanFriends(data.friends));
+      await this._save(true);
+      this._op(from, { op: "paired", token: data.token, kind: "device", state: this.state });
+      this._emit("paired", { kind: "device", name: theirName, id: from });
+    } else {
+      if (data.webId === this.state.webId || !theirDevices.some((d) => d.id === from)) {
+        this._op(from, { op: "pair-fail", token: data.token });
+        return;
+      }
+      const name = cleanName(data.owner, "Friend");
+      this._mergeFriends([{ webId: data.webId, name, devices: theirDevices }]);
+      await this._save(true);
+      this._op(from, {
+        op: "paired", token: data.token, kind: "friend",
+        webId: this.state.webId, owner: this.state.owner, devices: this.state.devices,
+      });
+      this._emit("paired", { kind: "friend", name, webId: data.webId });
+    }
+  }
+
+  async _onPaired(from, data) {
+    const w = this.pairing.get(data.token);
+    if (!w || w.inviter !== from) return;
+    this.pairing.delete(data.token);
+
+    if (data.kind === "device") {
+      const s = data.state ?? {};
+      const devices = cleanDevices(s.devices);
+      if (!ID_RE.test(s.webId ?? "") || !devices.some((d) => d.id === from)) {
+        return w.reject(new Error("Pairing failed."));
+      }
+      const me = this.state.devices.find((d) => d.id === this.mesh.id);
+      const mine = this.state.friends;
+      this.state = {
+        v: Math.max(Number(s.v) || 0, this.state.v) + 1, updated: Date.now(),
+        webId: s.webId, owner: cleanName(s.owner, this.state.owner),
+        devices: [...devices.filter((d) => d.id !== this.mesh.id), me],
+        friends: cleanFriends(s.friends),
+      };
+      this._mergeFriends(mine);
+      await this._save(false);
+      this._pushState();
+      const name = devices.find((d) => d.id === from)?.name ?? "your device";
+      w.resolve({ kind: "device", name });
+      this._emit("paired", { kind: "device", name, id: from });
+    } else {
+      const devices = cleanDevices(data.devices);
+      if (!ID_RE.test(data.webId ?? "") || !devices.some((d) => d.id === from)) {
+        return w.reject(new Error("Pairing failed."));
+      }
+      const name = cleanName(data.owner, "Friend");
+      this._mergeFriends([{ webId: data.webId, name, devices }]);
+      await this._save(true);
+      w.resolve({ kind: "friend", name });
+      this._emit("paired", { kind: "friend", name, webId: data.webId });
+    }
+  }
+
+  _mergeFriends(list) {
+    for (const f of list) {
+      if (f.webId === this.state.webId) continue;
+      const i = this.state.friends.findIndex((x) => x.webId === f.webId);
+      if (i < 0) this.state.friends.push(f);
+      else this.state.friends[i] = f;
+    }
+  }
+
+  async _onState(incoming) {
+    if (!incoming || incoming.webId !== this.state.webId) return;
+    const v = Number(incoming.v) || 0;
+    const newer = v > this.state.v || (v === this.state.v && Number(incoming.updated) > this.state.updated);
+    if (!newer) return;
+    const devices = cleanDevices(incoming.devices);
+    if (!devices.some((d) => d.id === this.mesh.id)) {
+      // Another of our devices removed this one: start a fresh personal web.
+      const me = this.state.devices.find((d) => d.id === this.mesh.id);
+      this.state = { v: 1, updated: Date.now(), webId: randomToken(), owner: this.state.owner, devices: [me], friends: [] };
+      await this._save(false);
+      this._emit("removed");
+      return;
+    }
+    this.state = {
+      v, updated: Number(incoming.updated) || Date.now(), webId: incoming.webId,
+      owner: cleanName(incoming.owner, this.state.owner), devices, friends: cleanFriends(incoming.friends),
+    };
+    await this._save(false);
+  }
+
+  async _onRoster(friend, from, data) {
+    if (data.webId !== friend.webId) return;
+    const devices = cleanDevices(data.devices);
+    if (!devices.some((d) => d.id === from)) return;
+    const name = cleanName(data.owner, friend.name);
+    if (name === friend.name && JSON.stringify(devices) === JSON.stringify(friend.devices)) return;
+    friend.name = name;
+    friend.devices = devices;
+    await this._save(true);
+  }
+}

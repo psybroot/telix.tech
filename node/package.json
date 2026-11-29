@@ -1,0 +1,25 @@
+{
+  "name": "telix-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Telix native node: an always-on member of the Telix mesh",
+  "bin": {
+    "telix": "./cli.mjs",
+    "telix-node": "./telix-node.mjs"
+  },
+  "scripts": {
+    "start": "node telix-node.mjs",
+    "build": "node build.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "node-datachannel": "^0.33.6",
+    "undici": "^6.29.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

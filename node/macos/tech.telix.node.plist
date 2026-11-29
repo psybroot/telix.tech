@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs the Telix node at login and restarts it if it stops.
+  Easier: "telix node install" writes and loads this for you.
+  1. Replace /PATH/TO/telix below.
+  2. cp tech.telix.node.plist ~/Library/LaunchAgents/
+  3. launchctl load ~/Library/LaunchAgents/tech.telix.node.plist
+  Logs: /tmp/telix-node.log
+  For a headless Mac mini: System Settings → Energy → "Start up automatically
+  after a power failure" and "Prevent automatic sleeping", and enable auto-login.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>tech.telix.node</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/PATH/TO/telix/node/telix-node.mjs</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TELIX_URL</key>
+    <string>https://telix.tech</string>
+    <key>TELIX_NETWORK</key>
+    <string>main</string>
+    <key>TELIX_ROLE</key>
+    <string>auto</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/telix-node.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/telix-node.log</string>
+</dict>
+</plist>

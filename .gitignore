@@ -1,0 +1,11 @@
+# Dependencies (npm install rebuilds them)
+node_modules/
+
+# Anchor settings written by node/anchor-setup.sh
+node/.env
+
+# macOS
+.DS_Store
+
+# Downloadable builds written by node/build.mjs
+dist/

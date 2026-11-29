@@ -1,0 +1,28 @@
+# Easier: "telix node install" writes and starts this service for you (see install/install.sh).
+# Telix node for Linux / Raspberry Pi (systemd).
+#   sudo useradd --system --create-home telix
+#   sudo cp -r telix /opt/telix && cd /opt/telix/node && sudo npm install --omit=dev
+#   sudo cp linux/telix-node.service /etc/systemd/system/
+#   sudo systemctl edit telix-node   # set TELIX_URL
+#   sudo systemctl enable --now telix-node
+#   journalctl -u telix-node -f
+[Unit]
+Description=Telix mesh node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=telix
+Environment=TELIX_URL=https://telix.tech
+Environment=TELIX_NETWORK=main
+Environment=TELIX_ROLE=auto
+Environment=TELIX_DATA_DIR=/home/telix/.telix
+ExecStart=/usr/bin/node /opt/telix/node/telix-node.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/home/telix/.telix
+
+[Install]
+WantedBy=multi-user.target
