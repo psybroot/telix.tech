@@ -260,6 +260,13 @@ async function main() {
 
   mesh.addEventListener("peer", (e) => log(`+ link ${e.detail.peerId} (${mesh.neighbours().length} total)`));
   mesh.addEventListener("peer-left", (e) => log(`- link ${e.detail.peerId} (${mesh.neighbours().length} total)`));
+  // The bridge allows one connection per identity. If another copy with this key connected,
+  // stop here rather than take turns knocking each other off.
+  mesh.addEventListener("replaced", () => {
+    log("another copy of this node (same key) connected to the bridge; stopping this one");
+    mesh.stop();
+    process.exit(3);
+  });
 
   const startedAt = Date.now();
   log(`node ${mesh.peerId} ("${telix.me.name}") joined network "${config.network}" with ${mesh.neighbours().length} links`);
@@ -325,7 +332,7 @@ async function main() {
   if (config.invites) log(`invite${config.invites === 1 ? "" : "s"} work once, for 15 minutes, while this node runs`);
 
   const mine = telix.devices().length - 1;
-  log(mine ? `part of ${telix.state.owner || "your"}'s devices (${mine} other${mine === 1 ? "" : "s"})` : "not paired with any devices yet (use --join)");
+  log(mine ? `part of ${telix.state.owner ? `${telix.state.owner}'s` : "your"} devices (${mine} other${mine === 1 ? "" : "s"})` : "not paired with any devices yet (use --join)");
 
   let server;
   if (config.httpPort) {

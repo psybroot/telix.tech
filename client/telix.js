@@ -123,6 +123,9 @@ export class Mesh extends MeshCore {
 
 // ---------- signaling server client (Cloudflare Worker) ----------
 
+/** Close code the bridge uses when the same identity connects again elsewhere. */
+export const REPLACED_CODE = 4000;
+
 export class SignalServer {
   constructor({ url, network, keys, id, spki, role = "peer" }) {
     Object.assign(this, { url, network, keys, id, spki, role });
@@ -133,8 +136,10 @@ export class SignalServer {
 
   /** Resolves with the first welcome ({ peers: [{ id, role }] }). Reconnects with
    *  backoff if the socket drops. onSample: a fresh starting sample of peers.
-   *  onPresence: { online: [...] } for a whole watch list, or { id, online }. */
-  connect({ onSignal, onSample = () => {}, onPresence = () => {} }) {
+   *  onPresence: { online: [...] } for a whole watch list, or { id, online }.
+   *  onReplaced: the bridge dropped us because this same identity connected again
+   *  (another tab or copy); we stop reconnecting, or the two would take turns forever. */
+  connect({ onSignal, onSample = () => {}, onPresence = () => {}, onReplaced = () => {} }) {
     return new Promise((resolve, reject) => {
       let first = true;
       const open = () => {
@@ -176,9 +181,15 @@ export class SignalServer {
               break;
           }
         };
-        ws.onclose = () => {
+        ws.onclose = (e) => {
           clearInterval(this.keepalive);
           if (this.closed) return;
+          if (e.code === REPLACED_CODE) {
+            this.closed = true;
+            this.replaced = true;
+            if (first) return reject(new Error("This device is already connected somewhere else"));
+            return onReplaced();
+          }
           if (first) return reject(new Error("Signaling connection failed"));
           setTimeout(open, this.retryMs);
           this.retryMs = Math.min(this.retryMs * 2, 60_000);
