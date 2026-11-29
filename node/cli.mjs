@@ -11,7 +11,7 @@
 //   telix version | help
 //
 // Works the same from an installed copy (~/.telix/app) and from a git checkout
-// (node node/cli.mjs node install), so Pingala can test it straight from the repo.
+// (node node/cli.mjs node install), so the admin Mac can test it straight from the repo.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -75,8 +75,8 @@ const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const say = (...a) => console.log(...a);
 const fail = (msg) => { console.error(`telix: ${msg}`); process.exit(1); };
 
-/** This device's friendly name: the Mac's Computer Name ("Pingala"), else the host name
- *  without any network suffix (pingala.lan, pingala.local → pingala). */
+/** This device's friendly name: the Mac's Computer Name ("My Mac"), else the host name
+ *  without any network suffix (mymac.lan, mymac.local → mymac). */
 function defaultName() {
   if (isMac) {
     const r = run("scutil", ["--get", "ComputerName"]);
