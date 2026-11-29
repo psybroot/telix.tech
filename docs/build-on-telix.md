@@ -59,7 +59,8 @@ const invite = parseInvite(urlFromQrCode);
 const { kind, name } = await telix.acceptInvite(invite);
 ```
 
-An invite works once, for 15 minutes, and the inviting device has to stay online until it's used.
+An invite works once, for 15 minutes, and the inviting device has to stay online until it's used
+(`cancelInvite(token)` withdraws one early).
 Its secret is in the URL's `#fragment`, which browsers never send to servers. When pairing
 completes, both sides get a `paired` event.
 
@@ -167,3 +168,15 @@ What isn't hidden yet: relays can see who talks to whom, how much and when.
   can join it, so use a hard-to-guess name for a private test network.
 - **Clocks:** devices reject messages signed more than 5 minutes out of step, so keep device clocks
   synced.
+- **One connection per identity.** A device's key is its identity, and the bridge keeps one
+  connection per identity: when a second copy connects, the first is dropped. In a browser every
+  tab of the same site shares one key, so two tabs running Telix are two copies. When the bridge
+  drops yours for that reason, the mesh stops reconnecting and fires a `replaced` event:
+
+  ```js
+  telix.mesh.addEventListener("replaced", () => showNotice("Telix is open in another tab."));
+  ```
+
+  Better still, let only one tab run Telix, for example with a
+  [Web Lock](https://developer.mozilla.org/docs/Web/API/Web_Locks_API) held for the page's life,
+  as telix.tech does. Native nodes log the reason and exit.
