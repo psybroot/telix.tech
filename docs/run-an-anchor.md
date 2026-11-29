@@ -18,11 +18,11 @@ data: everything that passes through it is encrypted end to end.
 
 ## Set it up in one command
 
-From your own computer, copy your SSH key to the server, then run the setup script on it:
+From your own computer, copy your SSH key to the server, then run `anchor.sh setup` on it:
 
 ```bash
 ssh-copy-id root@<server-ip>
-curl -fsSL https://raw.githubusercontent.com/psybroot/telix.tech/main/node/anchor-setup.sh | ssh root@<server-ip> 'bash -s'
+curl -fsSL https://raw.githubusercontent.com/psybroot/telix.tech/main/node/anchor.sh | ssh root@<server-ip> 'bash -s setup'
 ```
 
 It takes a few minutes. The script:
@@ -61,8 +61,8 @@ yet, which is normal for a new anchor when few other devices are online.
 The script writes `/opt/telix/node/.env`. To change something, set it when you run the script:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/psybroot/telix.tech/main/node/anchor-setup.sh \
-  | ssh root@<server-ip> 'TELIX_URL=https://telix.tech bash -s'
+curl -fsSL https://raw.githubusercontent.com/psybroot/telix.tech/main/node/anchor.sh \
+  | ssh root@<server-ip> 'TELIX_URL=https://telix.tech bash -s setup'
 ```
 
 | Setting | Default | |
