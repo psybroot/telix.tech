@@ -75,6 +75,17 @@ const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const say = (...a) => console.log(...a);
 const fail = (msg) => { console.error(`telix: ${msg}`); process.exit(1); };
 
+/** This device's friendly name: the Mac's Computer Name ("Pingala"), else the host name
+ *  without any network suffix (pingala.lan, pingala.local → pingala). */
+function defaultName() {
+  if (isMac) {
+    const r = run("scutil", ["--get", "ComputerName"]);
+    if (r.ok && r.out) return r.out;
+  }
+  if (isWin && process.env.COMPUTERNAME) return process.env.COMPUTERNAME;
+  return hostname().split(".")[0] || hostname();
+}
+
 function parseArgs(argv) {
   const opts = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -172,9 +183,23 @@ const mac = {
 </dict>
 </plist>
 `);
-    run("launchctl", ["bootout", `${this.domain()}/${LABEL}`]);          // replace any older copy
-    const r = run("launchctl", ["bootstrap", this.domain(), this.plist]);
-    if (!r.ok) must("launchctl", ["load", "-w", this.plist], "starting the launch agent");
+    // Replace any older copy. bootout returns before launchd has finished removing it, and
+    // bootstrapping while it's still there fails, so wait for it to go, then retry a few times.
+    const target = `${this.domain()}/${LABEL}`;
+    if (run("launchctl", ["bootout", target]).ok) {
+      for (let i = 0; i < 20 && run("launchctl", ["print", target]).ok; i++) await sleep(250);
+    }
+    let r;
+    for (let i = 0; i < 5; i++) {
+      r = run("launchctl", ["bootstrap", this.domain(), this.plist]);
+      if (r.ok) return;
+      await sleep(1000);
+    }
+    // Last resort for older macOS; "load" can print an error yet exit 0, so check the result.
+    run("launchctl", ["load", "-w", this.plist]);
+    if (!run("launchctl", ["print", target]).ok) {
+      throw new Error(`starting the launch agent failed: ${r.err || r.out || "launchctl bootstrap refused"}`);
+    }
   },
   async uninstall() {
     run("launchctl", ["bootout", `${this.domain()}/${LABEL}`]);
@@ -352,6 +377,12 @@ function compareVersions(a, b) {
 async function cmdRun(opts) {
   const cfg = await loadConfig();
   applyConfig(cfg);
+  // Two copies with the same key would knock each other off the bridge in turn.
+  const running = await health();
+  if (running) {
+    fail(`this node is already running (${running.name}, ${running.links} links). ` +
+      `It's probably the background service: see "telix node status", or stop it with "telix node uninstall".`);
+  }
   let join = typeof opts.join === "string" ? opts.join : null;
   if (!join && existsSync(PENDING_JOIN)) {
     // A pairing link saved by "telix node install": use it once.
@@ -374,7 +405,7 @@ async function cmdInstall(opts) {
   if (opts["no-ai-friends"]) delete cfg.aiFriends;
   if (typeof opts.ai === "string") cfg.ai = opts.ai;
   if (typeof opts.dl === "string") cfg.dl = opts.dl;
-  cfg.name ??= hostname().replace(/\.local$/, "");
+  cfg.name ??= defaultName();
   await saveConfig(cfg);
 
   if (typeof opts.join === "string") {
