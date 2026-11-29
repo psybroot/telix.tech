@@ -1,4 +1,4 @@
-# Run an anchor on a cloud server (node/anchor-setup.sh does all of this for you):
+# Run an anchor on a cloud server (node/anchor.sh setup does all of this for you):
 #   TELIX_URL=https://telix.tech docker compose -f node/docker-compose.yml up -d
 services:
   telix-node:
