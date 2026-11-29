@@ -1,0 +1,22 @@
+# Run an anchor on a cloud server (node/anchor-setup.sh does all of this for you):
+#   TELIX_URL=https://telix.tech docker compose -f node/docker-compose.yml up -d
+services:
+  telix-node:
+    build:
+      context: ..
+      dockerfile: node/Dockerfile
+    restart: unless-stopped
+    # Host networking lets WebRTC see the server's real public address.
+    network_mode: host
+    environment:
+      TELIX_URL: ${TELIX_URL:?set TELIX_URL}
+      TELIX_NETWORK: ${TELIX_NETWORK:-main}
+      TELIX_ROLE: ${TELIX_ROLE:-auto}
+      TELIX_UDP_PORTS: ${TELIX_UDP_PORTS:-40000-40100}
+      # Host networking: keep the status page private to the server itself.
+      TELIX_HTTP_HOST: 127.0.0.1
+    volumes:
+      - telix-data:/data
+
+volumes:
+  telix-data:

@@ -1,2 +1,64 @@
-# telix.tech
-Telix: Public
+# Telix
+
+**Your devices on one network, wherever they are.**
+
+Telix is a peer-to-peer cloud. Phones, laptops, home computers and servers link to each other
+directly over encrypted WebRTC connections, find each other through a Kademlia-style mesh, and use a
+small bridge only for first introductions. There are no accounts: a device is its own key pair, and
+trust comes from pairing by QR code or link.
+
+This repository holds the open-source parts of Telix:
+
+| Folder | What it is |
+|---|---|
+| [`client/`](client) | The Telix SDK and mesh for browsers and Node.js: pairing, devices, friends, presence, encrypted messages and file streams, AI on your own devices, tunnels |
+| [`node/`](node) | The native node: an always-on member of the mesh for Macs, Linux boxes, Raspberry Pis and cloud servers, plus the anchor setup script |
+| [`install/`](install) | The one-line installers for the native node (`install.sh` for macOS and Linux, `install.ps1` for Windows) |
+| [`flower/`](flower) | An example of federated learning ([Flower](https://flower.ai)) running across your devices through Telix tunnels |
+| [`tests/sim.mjs`](tests/sim.mjs) | An in-memory simulation of the mesh with hundreds of peers |
+
+## Guides
+
+- **[Build on Telix](docs/build-on-telix.md)**: add devices, friends, messaging, file drops and
+  private AI to your own app with the SDK.
+- **[Run an anchor](docs/run-an-anchor.md)**: lend the network an always-on server with a public
+  address, set up in one command.
+- **[Run a node](docs/run-a-node.md)**: run Telix on a computer at home, as one of your devices.
+
+## How it works
+
+- **Bridge:** a Cloudflare Worker that introduces devices to each other, then steps back. It never
+  carries app data.
+- **Threads:** direct, encrypted WebRTC links between devices.
+- **Anchors:** always-on nodes with a public address that hold the web steady.
+- **Peers:** everyone else, from browser tabs to home machines behind routers.
+
+Each device keeps a bounded number of links (about `k × log2(N)`), and messages hop towards their
+target by XOR distance, so the mesh grows with log N rather than N. Simulated with 1,000 peers:
+100% delivery, 2.7 hops on average, and still 100% after 20% of peers leave.
+
+All app data is encrypted end to end (AES-256-GCM, with sender and recipient bound in), so devices
+that relay a message can't read, change, forge or replay it. More detail is in the
+[SDK guide](docs/build-on-telix.md#how-the-mesh-keeps-data-private).
+
+## Try it
+
+```bash
+git clone https://github.com/psybroot/telix.tech.git && cd telix.tech
+node tests/sim.mjs 200      # simulate 200 peers (Node.js 22+)
+```
+
+The live network and the first app built on it, **Telix Drop**, are at [telix.tech](https://telix.tech).
+
+## Status
+
+Telix is in early development. The API may change. Known gaps:
+
+- **Routing integrity:** lookup replies aren't authenticated yet, so a malicious node could
+  misdirect lookups (an eclipse attack).
+- **Metadata:** relays can see who talks to whom, message sizes and timing.
+- **Network membership:** anyone who knows a network's name can join it.
+
+## Licence
+
+[MIT](LICENSE), © 2026 Psybr Ltd.

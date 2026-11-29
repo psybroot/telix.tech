@@ -1,0 +1,555 @@
+#!/usr/bin/env node
+// telix: the command-line tool installed on every device.
+//
+//   telix node install [options]   set this device up as an always-on node (and pair it)
+//   telix node uninstall [--forget] stop it and remove the background service
+//   telix node status              is it installed, running, linked and paired?
+//   telix node update [--check]    get the latest version and restart
+//   telix node restart             restart the background service
+//   telix node logs                show the node's recent log lines
+//   telix node run [--join LINK]   run the node in this terminal (what the service runs)
+//   telix version | help
+//
+// Works the same from an installed copy (~/.telix/app) and from a git checkout
+// (node node/cli.mjs node install), so Pingala can test it straight from the repo.
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { chmod, copyFile, mkdir, readdir, readFile, rm, symlink, unlink, writeFile, lstat } from "node:fs/promises";
+import { homedir, hostname, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const DEFAULT_URL = "https://telix.tech";
+const DEFAULT_DL = "https://dl.telix.tech";
+const LABEL = "tech.telix.node";       // macOS launchd label
+const UNIT = "telix-node";             // Linux systemd unit
+const TASK = "Telix node";             // Windows scheduled task
+
+const platform = process.platform;
+const isWin = platform === "win32";
+const isMac = platform === "darwin";
+const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+
+const SCRIPT = fileURLToPath(import.meta.url);
+const NODE = process.execPath;
+// Installed copies carry telix-app.json next to the script; a git checkout doesn't.
+const APP_INFO = readJson(join(dirname(SCRIPT), "telix-app.json"));
+const VERSION = APP_INFO?.version ?? readJson(join(dirname(SCRIPT), "package.json"))?.version ?? "dev";
+
+const DATA_DIR = process.env.TELIX_DATA_DIR ?? join(homedir(), ".telix");
+const CONFIG_FILE = join(DATA_DIR, "config.json");
+const PENDING_JOIN = join(DATA_DIR, "pending-join");
+const APP_ROOT = isWin
+  ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Telix", "app")
+  : join(DATA_DIR, "app");
+const LOG_FILE = isWin
+  ? join(dirname(APP_ROOT), "node.log")
+  : isMac ? join(homedir(), "Library", "Logs", "Telix", "node.log") : null;  // Linux: the journal
+
+// ---------------------------------------------------------------- helpers
+
+function readJson(file) {
+  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
+}
+
+function run(cmd, args, opts = {}) {
+  const r = spawnSync(cmd, args, { encoding: "utf8", ...opts });
+  return { ok: r.status === 0, code: r.status, out: (r.stdout ?? "").trim(), err: (r.stderr ?? r.error?.message ?? "").trim() };
+}
+
+function must(cmd, args, what) {
+  const r = run(cmd, args);
+  if (!r.ok) throw new Error(`${what} failed: ${r.err || r.out || `exit ${r.code}`}`);
+  return r;
+}
+
+/** Run a PowerShell script without any quoting trouble. */
+function ps(script) {
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]);
+}
+const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
+
+const say = (...a) => console.log(...a);
+const fail = (msg) => { console.error(`telix: ${msg}`); process.exit(1); };
+
+function parseArgs(argv) {
+  const opts = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) { opts._.push(a); continue; }
+    const [k, inline] = a.slice(2).split(/=(.*)/s);
+    const next = argv[i + 1];
+    if (inline !== undefined) opts[k] = inline;
+    else if (next !== undefined && !next.startsWith("--")) { opts[k] = next; i++; }
+    else opts[k] = true;
+  }
+  return opts;
+}
+
+async function loadConfig() {
+  return readJson(CONFIG_FILE) ?? {};
+}
+
+async function saveConfig(cfg) {
+  await mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
+  await writeFile(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+}
+
+/** Settings in config.json become TELIX_* defaults; real environment variables win. */
+function applyConfig(cfg) {
+  const env = {
+    TELIX_URL: cfg.url ?? DEFAULT_URL,
+    TELIX_NAME: cfg.name,
+    TELIX_DROP_DIR: cfg.dropDir,
+    TELIX_AI: cfg.ai,
+    TELIX_AI_FRIENDS: cfg.aiFriends ? "1" : undefined,
+    ...(cfg.env ?? {}),
+  };
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined && process.env[k] === undefined) process.env[k] = String(v);
+  }
+}
+
+async function health() {
+  const port = Number(process.env.TELIX_HTTP_PORT ?? (await loadConfig()).env?.TELIX_HTTP_PORT ?? 7070);
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) });
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** linux-x64, linux-x64-musl, darwin-arm64, win32-x64 … the name of a download. */
+function target() {
+  let t = `${platform}-${process.arch}`;
+  if (platform === "linux" && !process.report?.getReport?.().header?.glibcVersionRuntime) t += "-musl";
+  return t;
+}
+
+// ---------------------------------------------------------------- service backends
+// Each backend: install(cmd), uninstall(), restart(), state() → { installed, running, detail }
+
+/** What the service runs: this Node.js, this script, "node run". */
+function serviceCommand() {
+  const versionDir = APP_INFO ? dirname(SCRIPT) : null;
+  return { node: NODE, script: SCRIPT, cwd: versionDir ?? dirname(SCRIPT) };
+}
+
+const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const mac = {
+  plist: join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`),
+  domain: () => `gui/${process.getuid()}`,
+  async install({ node, script, cwd }) {
+    await mkdir(dirname(this.plist), { recursive: true });
+    await mkdir(dirname(LOG_FILE), { recursive: true });
+    await writeFile(this.plist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by "telix node install". Remove with "telix node uninstall". -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xml(node)}</string>
+    <string>${xml(script)}</string>
+    <string>node</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key><string>${xml(cwd)}</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>${xml(LOG_FILE)}</string>
+  <key>StandardErrorPath</key><string>${xml(LOG_FILE)}</string>
+</dict>
+</plist>
+`);
+    run("launchctl", ["bootout", `${this.domain()}/${LABEL}`]);          // replace any older copy
+    const r = run("launchctl", ["bootstrap", this.domain(), this.plist]);
+    if (!r.ok) must("launchctl", ["load", "-w", this.plist], "starting the launch agent");
+  },
+  async uninstall() {
+    run("launchctl", ["bootout", `${this.domain()}/${LABEL}`]);
+    await rm(this.plist, { force: true });
+  },
+  restart() { must("launchctl", ["kickstart", "-k", `${this.domain()}/${LABEL}`], "restarting the node"); },
+  state() {
+    const installed = existsSync(this.plist);
+    const r = run("launchctl", ["print", `${this.domain()}/${LABEL}`]);
+    const running = r.ok && /state = running/.test(r.out);
+    const pid = r.out.match(/\bpid = (\d+)/)?.[1];
+    return { installed, running, detail: `launch agent ${this.plist}${pid ? `, pid ${pid}` : ""}` };
+  },
+  logs() { return LOG_FILE; },
+};
+
+const linux = {
+  user: !isRoot,
+  get file() {
+    return this.user
+      ? join(homedir(), ".config", "systemd", "user", `${UNIT}.service`)
+      : `/etc/systemd/system/${UNIT}.service`;
+  },
+  sc(...args) { return run("systemctl", [...(this.user ? ["--user"] : []), ...args]); },
+  async install({ node, script, cwd }) {
+    if (!existsSync("/run/systemd/system") || !run("systemctl", ["--version"]).ok) {
+      throw new Error("this system has no systemd. Run \"telix node run\" under your own process manager instead.");
+    }
+    const q = (s) => `"${String(s).replace(/(["\\])/g, "\\$1")}"`;
+    await mkdir(dirname(this.file), { recursive: true });
+    await writeFile(this.file, `# Written by "telix node install". Remove with "telix node uninstall".
+[Unit]
+Description=Telix node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=${q(node)} ${q(script)} node run
+WorkingDirectory=${q(cwd)}
+Restart=always
+RestartSec=5
+Environment=TELIX_DATA_DIR=${q(DATA_DIR)}
+
+[Install]
+WantedBy=${this.user ? "default.target" : "multi-user.target"}
+`);
+    const d = this.sc("daemon-reload");
+    if (!d.ok) throw new Error(`systemctl daemon-reload failed: ${d.err}${this.user ? " (is there a user session? Try logging in directly, not with su)" : ""}`);
+    const e = this.sc("enable", UNIT);
+    if (!e.ok) throw new Error(`enabling the service failed: ${e.err}`);
+    this.sc("restart", UNIT);
+    if (this.user) {
+      // Keep it running after you log out, and start it at boot without a login.
+      const l = run("loginctl", ["enable-linger", process.env.USER ?? ""]);
+      if (!l.ok) say(`note: couldn't turn on lingering (${l.err || "loginctl failed"}); the node runs only while you're logged in.\n      Fix with: sudo loginctl enable-linger ${process.env.USER}`);
+    }
+  },
+  async uninstall() {
+    this.sc("disable", "--now", UNIT);
+    await rm(this.file, { force: true });
+    this.sc("daemon-reload");
+  },
+  restart() {
+    const r = this.sc("restart", UNIT);
+    if (!r.ok) throw new Error(`restarting the node failed: ${r.err}`);
+  },
+  state() {
+    const installed = existsSync(this.file);
+    const running = this.sc("is-active", UNIT).out === "active";
+    const pid = this.sc("show", "-p", "MainPID", "--value", UNIT).out;
+    return { installed, running, detail: `${this.user ? "user" : "system"} service ${this.file}${running && pid !== "0" ? `, pid ${pid}` : ""}` };
+  },
+  logs() { return null; },
+};
+
+const win = {
+  launcher: join(dirname(APP_ROOT), "run-node.cmd"),
+  async install({ node, script, cwd }) {
+    await mkdir(dirname(this.launcher), { recursive: true });
+    // cmd does the log redirect; conhost --headless keeps any window from appearing.
+    await writeFile(this.launcher,
+      `@echo off\r\nrem Written by "telix node install".\r\ncd /d "${cwd}"\r\n"${node}" "${script}" node run >> "${LOG_FILE}" 2>&1\r\n`);
+    const r = ps(`
+$ErrorActionPreference = 'Stop'
+$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ('--headless "' + ${psq(this.launcher)} + '"')
+$t = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+Stop-ScheduledTask -TaskName ${psq(TASK)} -ErrorAction SilentlyContinue
+Register-ScheduledTask -TaskName ${psq(TASK)} -Description 'Telix node: written by "telix node install"' -Action $a -Trigger $t -Settings $s -Force | Out-Null
+Start-ScheduledTask -TaskName ${psq(TASK)}
+`);
+    if (!r.ok) throw new Error(`creating the scheduled task failed: ${r.err || r.out}`);
+  },
+  async uninstall() {
+    ps(`Stop-ScheduledTask -TaskName ${psq(TASK)} -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName ${psq(TASK)} -Confirm:$false -ErrorAction SilentlyContinue`);
+    await rm(this.launcher, { force: true });
+  },
+  restart() {
+    const r = ps(`Stop-ScheduledTask -TaskName ${psq(TASK)}; Start-Sleep 2; Start-ScheduledTask -TaskName ${psq(TASK)}`);
+    if (!r.ok) throw new Error(`restarting the node failed: ${r.err}`);
+  },
+  state() {
+    const r = ps(`(Get-ScheduledTask -TaskName ${psq(TASK)} -ErrorAction SilentlyContinue).State`);
+    const st = r.out;
+    return { installed: Boolean(st), running: st === "Running", detail: `scheduled task "${TASK}"${st ? ` (${st})` : ""}` };
+  },
+  logs() { return LOG_FILE; },
+};
+
+function backend() {
+  if (isMac) return mac;
+  if (isWin) return win;
+  if (platform === "linux") return linux;
+  fail(`no background service support for ${platform} yet; use "telix node run"`);
+}
+
+// ---------------------------------------------------------------- installed copy: shims and PATH
+
+/** Put a stable "telix" command on the PATH that points at this version. */
+async function installShim() {
+  const binDir = join(APP_ROOT, "bin");
+  await mkdir(binDir, { recursive: true });
+  if (isWin) {
+    await writeFile(join(binDir, "telix.cmd"), `@echo off\r\n"${NODE}" "${SCRIPT}" %*\r\n`);
+    const r = ps(`
+$bin = ${psq(binDir)}
+$p = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (-not (($p -split ';') -contains $bin)) {
+  [Environment]::SetEnvironmentVariable('Path', ((@($p, $bin) | Where-Object { $_ }) -join ';'), 'User')
+  'added'
+}`);
+    return r.out === "added" ? `${binDir} was added to your PATH; open a new terminal to use "telix".` : null;
+  }
+  const shim = join(binDir, "telix");
+  await writeFile(shim, `#!/bin/sh\n# Written by "telix node install".\nexec "${NODE}" "${SCRIPT}" "$@"\n`);
+  await chmod(shim, 0o755);
+  const linkDir = isRoot ? "/usr/local/bin" : join(homedir(), ".local", "bin");
+  const link = join(linkDir, "telix");
+  await mkdir(linkDir, { recursive: true });
+  try {
+    const st = await lstat(link).catch(() => null);
+    if (st?.isSymbolicLink()) await unlink(link);
+    if (!st || st.isSymbolicLink()) await symlink(shim, link);
+  } catch (err) {
+    return `couldn't link ${link} (${err.message}); run ${shim} directly.`;
+  }
+  const onPath = (process.env.PATH ?? "").split(":").includes(linkDir);
+  return onPath ? null : `add ${linkDir} to your PATH to use "telix" (e.g. echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile).`;
+}
+
+/** Keep the running version and the one before it; remove older ones. */
+async function pruneVersions() {
+  if (!APP_INFO) return;
+  const dir = join(APP_ROOT, "versions");
+  const current = dirname(SCRIPT);
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const others = entries.filter((e) => e.isDirectory() && join(dir, e.name) !== current)
+    .map((e) => e.name).sort(compareVersions);
+  for (const name of others.slice(0, -1)) {
+    await rm(join(dir, name), { recursive: true, force: true }).catch(() => {});  // in use on Windows: next time
+  }
+}
+
+function compareVersions(a, b) {
+  const pa = a.split(/[.-]/).map((x) => Number(x) || 0), pb = b.split(/[.-]/).map((x) => Number(x) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------- commands
+
+async function cmdRun(opts) {
+  const cfg = await loadConfig();
+  applyConfig(cfg);
+  let join = typeof opts.join === "string" ? opts.join : null;
+  if (!join && existsSync(PENDING_JOIN)) {
+    // A pairing link saved by "telix node install": use it once.
+    join = (await readFile(PENDING_JOIN, "utf8")).trim() || null;
+    await rm(PENDING_JOIN, { force: true });
+  }
+  const argv = [];
+  if (join) argv.push("--join", join);
+  if (opts.invite) argv.push("--invite", ...(opts.invite === true ? [] : [String(opts.invite)]));
+  process.argv = [process.argv[0], SCRIPT, ...argv];
+  await import("./telix-node.mjs");   // starts the node; it runs until stopped
+}
+
+async function cmdInstall(opts) {
+  const cfg = await loadConfig();
+  if (typeof opts.url === "string") cfg.url = opts.url;
+  if (typeof opts.name === "string") cfg.name = opts.name;
+  if (typeof opts["drop-dir"] === "string") cfg.dropDir = resolve(opts["drop-dir"].replace(/^~(?=$|[\\/])/, homedir()));
+  if (opts["ai-friends"]) cfg.aiFriends = true;
+  if (opts["no-ai-friends"]) delete cfg.aiFriends;
+  if (typeof opts.ai === "string") cfg.ai = opts.ai;
+  if (typeof opts.dl === "string") cfg.dl = opts.dl;
+  cfg.name ??= hostname().replace(/\.local$/, "");
+  await saveConfig(cfg);
+
+  if (typeof opts.join === "string") {
+    await writeFile(PENDING_JOIN, opts.join.trim() + "\n", { mode: 0o600 });
+  }
+
+  const quiet = Boolean(opts.quiet);
+  if (!quiet) say(`Setting up "${cfg.name}" as a Telix node…`);
+  await backend().install(serviceCommand());
+  let note = null;
+  if (APP_INFO) note = await installShim();
+  await pruneVersions();
+  if (quiet) return;
+
+  // Wait for it to come up (and for the pairing, if a link was given).
+  const before = Date.now();
+  let h = null;
+  while (Date.now() - before < (opts.join ? 45_000 : 20_000)) {
+    await sleep(1500);
+    h = await health();
+    if (h && (!opts.join || h.devices > 1)) break;
+  }
+  say("");
+  if (!h) {
+    say("Installed, but the node isn't answering yet.");
+    say(`Check with "telix node status" in a minute, or read the log: telix node logs`);
+  } else {
+    say(`Installed and running: ${h.name}, ${h.role}, ${h.links} link${h.links === 1 ? "" : "s"}, AI ${h.ai}.`);
+    if (h.devices > 1) say(`Paired with your devices (${h.devices - 1} other${h.devices === 2 ? "" : "s"}).`);
+    else if (opts.join) say(`Not paired yet. The link may have expired (they last 15 minutes): make a new one and run\n  telix node install --join "<link>"`);
+    else say(`Not paired with your devices yet. On telix.tech: My devices → + Add a device, then run\n  telix node install --join "<link>"`);
+  }
+  if (note) say(`\nNote: ${note}`);
+  say(`\nIt starts by itself at login and restarts if it stops. Settings: ${CONFIG_FILE}`);
+}
+
+async function cmdUninstall(opts) {
+  await backend().uninstall();
+  say("The node is stopped and won't start at login any more.");
+  if (APP_INFO) {
+    if (isWin) {
+      ps(`$bin = ${psq(join(APP_ROOT, "bin"))}
+$p = [Environment]::GetEnvironmentVariable('Path', 'User')
+[Environment]::SetEnvironmentVariable('Path', (($p -split ';') | Where-Object { $_ -and $_ -ne $bin }) -join ';', 'User')`);
+    } else {
+      const link = join(isRoot ? "/usr/local/bin" : join(homedir(), ".local", "bin"), "telix");
+      if ((await lstat(link).catch(() => null))?.isSymbolicLink()) await unlink(link);
+    }
+    // The program files can't delete themselves while running on Windows; a detached helper does it.
+    if (isWin) {
+      run("cmd.exe", ["/d", "/c", `start "" /b cmd /d /c "timeout /t 3 >nul & rmdir /s /q "${APP_ROOT}""`]);
+    } else {
+      await rm(APP_ROOT, { recursive: true, force: true });
+    }
+    say("The telix program is removed.");
+  }
+  if (opts.forget) {
+    await rm(DATA_DIR, { recursive: true, force: true });
+    say(`Its key and pairing (${DATA_DIR}) are deleted: remove it from My devices on telix.tech too.`);
+  } else {
+    say(`Its key and pairing stay in ${DATA_DIR}, so reinstalling brings it back as the same device.\n(Use "telix node uninstall --forget" to delete them too.)`);
+  }
+}
+
+async function cmdStatus() {
+  const b = backend();
+  const st = b.state();
+  const h = await health();
+  const cfg = await loadConfig();
+  say(`telix ${APP_INFO?.version ?? `${VERSION} (git checkout)`} · ${target()}`);
+  say(`service:  ${st.installed ? (st.running ? "running" : "installed, not running") : "not installed"} (${st.detail})`);
+  if (h) {
+    say(`node:     ${h.name} · ${h.role}${h.reachable ? " (public)" : ""} · ${h.links} link${h.links === 1 ? "" : "s"} · up ${Math.round(h.uptimeSec / 60)} min`);
+    say(`devices:  ${h.devices > 1 ? `paired with ${h.devices - 1} other${h.devices === 2 ? "" : "s"}` : "not paired yet (telix node install --join \"<link>\")"}`);
+    say(`ai:       ${h.ai}`);
+    say(`clock:    ${h.clock?.ok ? "ok" : "OFF, turn on automatic time"}`);
+  } else {
+    say(`node:     not answering on 127.0.0.1:${process.env.TELIX_HTTP_PORT ?? 7070}`);
+  }
+  say(`drops:    ${cfg.dropDir ?? join(homedir(), "Telix Drops")}`);
+  say(`log:      ${b.logs() ?? `journalctl ${linux.user ? "--user " : ""}-u ${UNIT}`}`);
+  if (!h) process.exitCode = 1;
+}
+
+async function cmdRestart() {
+  backend().restart();
+  say("Restarted.");
+}
+
+async function cmdLogs(opts) {
+  const n = String(Number(opts.n ?? opts.lines) || 50);
+  if (platform === "linux") {
+    spawnSync("journalctl", [...(linux.user ? ["--user"] : []), "-u", UNIT, "-n", n, "--no-pager"], { stdio: "inherit" });
+    return;
+  }
+  const text = await readFile(LOG_FILE, "utf8").catch(() => null);
+  if (text === null) fail(`no log yet at ${LOG_FILE}`);
+  say(text.trimEnd().split(/\r?\n/).slice(-Number(n)).join("\n"));
+}
+
+async function cmdUpdate(opts) {
+  if (!APP_INFO) {
+    fail("this is a git checkout: update with  git pull && (cd node && npm install)  then  telix node restart");
+  }
+  const cfg = await loadConfig();
+  const dl = (process.env.TELIX_DL ?? cfg.dl ?? DEFAULT_DL).replace(/\/$/, "");
+  const manifest = await fetch(`${dl}/latest.json`, { signal: AbortSignal.timeout(15_000) })
+    .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+    .catch((err) => fail(`couldn't check for updates at ${dl}: ${err.message}`));
+  const t = target();
+  const file = manifest.targets?.[t];
+  if (!file) fail(`no download for ${t} in version ${manifest.version}`);
+  if (compareVersions(manifest.version, APP_INFO.version) <= 0) {
+    say(`Up to date (${APP_INFO.version}).`);
+    return;
+  }
+  say(`Version ${manifest.version} is available (you have ${APP_INFO.version}).`);
+  if (opts.check) return;
+
+  const url = new URL(file.file, `${dl}/`).href;
+  say(`Downloading ${url}…`);
+  const buf = Buffer.from(await fetch(url).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); }));
+  const sum = createHash("sha256").update(buf).digest("hex");
+  if (sum !== file.sha256) fail(`checksum mismatch for ${file.file}; not installing`);
+
+  const dest = join(APP_ROOT, "versions", manifest.version);
+  const archive = join(tmpdir(), `telix-${manifest.version}-${t}.tar.gz`);
+  await writeFile(archive, buf);
+  await rm(dest, { recursive: true, force: true });
+  await mkdir(dest, { recursive: true });
+  // Archives hold one top folder (telix-<version>-<target>/); drop it while unpacking.
+  must(isWin ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar",
+    ["-xzf", archive, "-C", dest, "--strip-components=1"], "unpacking the update");
+  await rm(archive, { force: true });
+
+  // The new version re-registers the service with its own paths and restarts it.
+  const newNode = join(dest, "bin", isWin ? "node.exe" : "node");
+  const r = spawnSync(newNode, [join(dest, "telix.mjs"), "node", "install", "--quiet"], { stdio: "inherit" });
+  if (r.status !== 0) fail("the new version couldn't install itself; the old one is still in place");
+  say(`Updated to ${manifest.version} and restarted.`);
+}
+
+function usage() {
+  say(`telix ${APP_INFO?.version ?? VERSION}
+
+Usage:
+  telix node install [options]     set this device up as an always-on Telix node
+      --join "<link>"              pair it with your devices (My devices → + Add a device)
+      --name <name>                the name your devices see (default: this computer's name)
+      --drop-dir <folder>          where Drops land (default: ~/Telix Drops)
+      --ai-friends                 let friends use this device's AI too
+      --ai on|off|auto             offer this device's Ollama AI (default auto)
+  telix node uninstall [--forget]  stop and remove it (--forget also deletes its key and pairing)
+  telix node status                show whether it's running, linked and paired
+  telix node update [--check]      update to the latest version
+  telix node restart               restart it
+  telix node logs [--lines N]      show its recent log
+  telix node run [--join "<link>"] run it in this terminal instead (Ctrl+C stops it)
+  telix version`);
+}
+
+// ---------------------------------------------------------------- main
+
+const opts = parseArgs(process.argv.slice(2));
+const [group, cmd] = opts._;
+const commands = {
+  run: cmdRun, install: cmdInstall, uninstall: cmdUninstall, status: cmdStatus,
+  update: cmdUpdate, restart: cmdRestart, logs: cmdLogs,
+};
+
+if (group === "version" || opts.version) {
+  say(APP_INFO?.version ?? VERSION);
+} else if (group === "node" && commands[cmd]) {
+  commands[cmd](opts).catch((err) => fail(err.message));
+} else {
+  usage();
+  if (group && group !== "help" && !opts.help) process.exitCode = 2;
+}
