@@ -12,7 +12,7 @@ This repository holds the open-source parts of Telix:
 | Folder | What it is |
 |---|---|
 | [`client/`](client) | The Telix SDK and mesh for browsers and Node.js: pairing, devices, friends, presence, encrypted messages and file streams, AI on your own devices, tunnels |
-| [`node/`](node) | The native node: an always-on member of the mesh for Macs, Linux boxes, Raspberry Pis and cloud servers, plus the anchor setup script |
+| [`node/`](node) | The native node: an always-on member of the mesh for Macs, Linux boxes, Raspberry Pis and cloud servers, plus `anchor.sh` to set up an anchor |
 | [`install/`](install) | The one-line installers for the native node (`install.sh` for macOS and Linux, `install.ps1` for Windows) |
 | [`flower/`](flower) | An example of federated learning ([Flower](https://flower.ai)) running across your devices through Telix tunnels |
 | [`tests/sim.mjs`](tests/sim.mjs) | An in-memory simulation of the mesh with hundreds of peers |
