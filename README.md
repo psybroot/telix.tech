@@ -45,8 +45,14 @@ that relay a message can't read, change, forge or replay it. More detail is in t
 
 ```bash
 git clone https://github.com/psybroot/telix.tech.git && cd telix.tech
-node tests/sim.mjs 200      # simulate 200 peers (Node.js 22+)
+npm test                    # simulate 200 peers: routing, encryption, churn (Node.js 22+)
+node tests/sim.mjs 1000     # or any number of peers
 ```
+
+`npm test` needs no install and no network. It checks that messages are delivered, that relays can't
+read, change or forge them, and that the mesh recovers when peers leave. Before each release of
+telix.tech, a fuller suite also runs this code against a real bridge: native nodes over real WebRTC,
+browsers, Drop end to end, AI on your devices, DNS over HTTPS and TURN.
 
 The live network and the first app built on it, **Telix Drop**, are at [telix.tech](https://telix.tech).
 
