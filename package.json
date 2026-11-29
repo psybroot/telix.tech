@@ -20,7 +20,8 @@
     "node",
     "!node/node_modules",
     "install",
-    "flower"
+    "flower",
+    "tests/sim.mjs"
   ],
   "engines": {
     "node": ">=22"
