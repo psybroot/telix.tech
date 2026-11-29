@@ -6,3 +6,6 @@ node/.env
 
 # macOS
 .DS_Store
+
+# Downloadable builds written by node/build.mjs
+dist/

@@ -99,6 +99,21 @@ All settings are environment variables.
 | `TELIX_FORWARD` | none | reach ports on your other devices from here, e.g. `18000=Mac mini:8000` |
 | `TELIX_PUBLIC_URL` | `TELIX_URL` | site address used in invite links |
 
+## Build the installer yourself
+
+`node/build.mjs` packages the node for each platform (Node.js runtime, bundled code and the WebRTC
+library), and `install/install.sh` and `install/install.ps1` download and set it up as the `telix`
+command:
+
+```bash
+cd node && npm install
+npm run build -- --targets darwin-arm64    # or leave out --targets for all platforms → ../dist/
+```
+
+Targets: `darwin-arm64`, `darwin-x64`, `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, and
+the musl builds of the two Linux targets. To install from your own build, serve `dist/` and set
+`TELIX_DL` to its address before running `dist/install.sh`.
+
 ## DNS over HTTPS
 
 The node looks up every name it uses (the bridge, STUN and TURN servers) over encrypted DNS, through

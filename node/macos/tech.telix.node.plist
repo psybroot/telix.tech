@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Runs the Telix node at login and restarts it if it stops.
-  1. Replace /PATH/TO/telix and the TELIX_URL value below.
+  Easier: "telix node install" writes and loads this for you.
+  1. Replace /PATH/TO/telix below.
   2. cp tech.telix.node.plist ~/Library/LaunchAgents/
   3. launchctl load ~/Library/LaunchAgents/tech.telix.node.plist
   Logs: /tmp/telix-node.log
@@ -21,7 +22,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>TELIX_URL</key>
-    <string>https://telix-signal.YOU.workers.dev</string>
+    <string>https://telix.tech</string>
     <key>TELIX_NETWORK</key>
     <string>main</string>
     <key>TELIX_ROLE</key>
