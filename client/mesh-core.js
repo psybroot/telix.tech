@@ -186,6 +186,8 @@ export class MeshCore extends EventTarget {
           onSignal: (from, env) => this._onSignal(from, env, { viaServer: true, replyPath: null }),
           onSample: (peers) => this._onSample(peers),
           onPresence: (msg) => this._onPresence(msg),
+          // Another tab or copy with this identity took over the bridge: stand down.
+          onReplaced: () => this.dispatchEvent(new CustomEvent("replaced")),
         }),
         beforeLinks,
       ]);
