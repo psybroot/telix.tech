@@ -52,7 +52,7 @@ file="$(printf '%s\n' "$entry" | sed -n 's/.*"file": "\([^"]*\)".*/\1/p')"
 sum="$(printf '%s\n' "$entry" | sed -n 's/.*"sha256": "\([^"]*\)".*/\1/p')"
 [ -n "$version" ] && [ -n "$file" ] && [ -n "$sum" ] || die "no download for $target in $DL/latest.json"
 
-say "Installing telix $version for $target…"
+say "Installing telix ${version} for ${target}..."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 fetch "$DL/$file" "$tmp/$file" || die "download failed: $DL/$file"
