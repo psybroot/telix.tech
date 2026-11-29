@@ -1,0 +1,169 @@
+# Build on Telix
+
+Telix gives your app your users' own devices and friends on one private network: pairing by QR
+code or link, presence, encrypted messages, file transfers and AI running on their own computers.
+There are no accounts and no app servers to run. Telix Drop, at [telix.tech](https://telix.tech),
+is the first app built this way.
+
+The SDK is plain JavaScript modules in [`client/`](../client). It runs in modern browsers and in
+Node.js 22+.
+
+## Get the SDK
+
+Install it from this repo:
+
+```bash
+npm install github:psybroot/telix.tech
+```
+
+```js
+import { Telix } from "telix/client/sdk.js";
+```
+
+Or copy the `client/` folder into your project and import `./client/sdk.js`. In the browser, serve
+the files as ES modules (`<script type="module">`).
+
+## Start a device
+
+```js
+import { Telix, parseInvite } from "telix/client/sdk.js";
+
+const telix = await Telix.start({
+  url: "https://telix.tech",   // the bridge; defaults to the page's own origin
+  owner: "Ada",                // the user's name, shown to their friends
+  device: "Ada's laptop",      // this device's name
+});
+
+console.log(telix.me);         // { id, name, owner, webId }
+```
+
+`Telix.start` creates the device's key pair the first time and stores it, so the device keeps the
+same ID. In the browser it uses IndexedDB. In Node.js, or to choose where it goes, pass
+`store: { get(key), set(key, value) }` (both may return promises). `memoryStore()` is a throwaway
+store for tests.
+
+Two more options help a UI feel fast: `onLoad(telix)` runs as soon as saved devices and friends are
+loaded, before the network is up, and `onProgress({ stage, linked, want })` reports start-up stages.
+
+## Pair devices and friends
+
+A user's own devices form their **web**. Friends are other people's webs. Both are added the same
+way: one device makes an invite, the other opens it.
+
+```js
+// On the device that invites: show this as a QR code or a link.
+const { url } = telix.createInvite("device");   // or "friend"
+
+// On the device that joins:
+const invite = parseInvite(urlFromQrCode);
+const { kind, name } = await telix.acceptInvite(invite);
+```
+
+An invite works once, for 15 minutes, and the inviting device has to stay online until it's used.
+Its secret is in the URL's `#fragment`, which browsers never send to servers. When pairing
+completes, both sides get a `paired` event.
+
+## Devices, friends and presence
+
+```js
+telix.devices();        // [{ id, name, caps?, me, online }...], this device first
+telix.friends();        // [{ webId, name, online, devices: [...] }...]
+telix.isOnline(id);     // true or false
+telix.nameOf(id);       // a display name for any device you know
+
+telix.addEventListener("change", () => render(telix.devices(), telix.friends()));
+```
+
+Device lists stay in sync across all of a user's devices, and friends' device lists update
+automatically. `forgetDevice(id)` and `removeFriend(webId)` undo a pairing.
+
+## Send messages
+
+```js
+telix.send(deviceId, { hello: "from my phone" });   // any JSON-safe value
+
+telix.addEventListener("message", (e) => {
+  const { from, name, data } = e.detail;
+});
+```
+
+Messages only go to the user's own devices and their friends' devices. Anything from a stranger is
+dropped.
+
+## Send files
+
+```js
+telix.sendFile(deviceId, file);     // to one of your devices
+telix.sendFile(friendWebId, file);  // to a friend: whichever of their devices accepts first
+
+telix.addEventListener("offer", (e) => {
+  // A friend wants to send a file. Your own devices skip this and accept automatically.
+  const { xid, name, size } = e.detail;
+  askUser() ? telix.transfers.accept(xid) : telix.transfers.decline(xid);
+});
+telix.addEventListener("transfer", (e) => showProgress(e.detail));
+telix.addEventListener("file", (e) => save(e.detail.blob, e.detail.name));
+```
+
+Files travel in encrypted 24 KB chunks, with acknowledgements and resends. A "no" on any of the
+recipient's devices declines everywhere.
+
+## Shared clipboard
+
+```js
+telix.sendText(deviceOrFriendId, "copied text");   // up to 64K characters
+telix.addEventListener("text", (e) => show(e.detail.text));
+```
+
+## AI on the user's own devices
+
+A computer running [Ollama](https://ollama.com) and a Telix node (see [Run a node](run-a-node.md))
+offers its models to the user's other devices. Questions and answers go device to device, encrypted
+end to end, and no cloud AI provider sees them.
+
+```js
+const home = telix.devices().find((d) => d.caps?.includes("ai"));
+const models = await telix.ai(home.id).models();
+const answer = await telix.ai(home.id).chat(
+  [{ role: "user", content: "Summarise my notes" }],
+  { onToken: (t) => output.append(t) },
+);
+```
+
+`client/ai-local.js` runs a small model in the browser itself, with
+[Flower Intelligence](https://flower.ai/intelligence) and WebGPU.
+
+## Your own message types
+
+Register a handler for your own operations, and use `send` for anything simple:
+
+```js
+telix.onOp("myapp-sync", (from, data, relation) => { /* relation.kind is "device" or "friend" */ });
+```
+
+## Lower level: the mesh
+
+`client/telix.js` exports `Mesh`, which the SDK is built on: peer IDs, routing and WebRTC links
+without the idea of devices or friends. `client/tunnel.js` (Node.js) carries TCP ports between
+devices, which is how [Flower federated learning](../flower) runs across a user's devices.
+
+## How the mesh keeps data private
+
+- A device's ID is the hash of its public signing key, and the bridge checks that each device owns
+  its key.
+- Each session's encryption key is signed into a "card". App data is encrypted with AES-256-GCM for
+  the recipient, with sender and recipient bound in, so devices relaying it can't read, change,
+  re-address, forge or replay it.
+- Connection offers routed through the mesh are signed, so a relay can't put itself in the middle.
+- The bridge only makes introductions. After that, data goes device to device.
+
+What isn't hidden yet: relays can see who talks to whom, how much and when.
+
+## Good to know
+
+- **Use your own copy of the SDK.** telix.tech serves `client/` for its own pages, but that copy
+  isn't available while the site is in test mode, and it changes without notice.
+- **Networks:** `Telix.start({ network })` defaults to `"main"`. Anyone who knows a network's name
+  can join it, so use a hard-to-guess name for a private test network.
+- **Clocks:** devices reject messages signed more than 5 minutes out of step, so keep device clocks
+  synced.

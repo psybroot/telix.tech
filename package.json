@@ -1,0 +1,29 @@
+{
+  "name": "telix",
+  "version": "0.1.0",
+  "description": "Telix: your devices on one network, wherever they are. Peer-to-peer mesh, SDK and native node.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Psybr Ltd",
+  "homepage": "https://telix.tech",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/psybroot/telix.tech.git"
+  },
+  "exports": {
+    "./client/*": "./client/*",
+    "./node/*": "./node/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "client",
+    "node",
+    "!node/node_modules"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node tests/sim.mjs 200"
+  }
+}
