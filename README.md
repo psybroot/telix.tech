@@ -12,8 +12,8 @@ This repository holds the open-source parts of Telix:
 | Folder | What it is |
 |---|---|
 | [`client/`](client) | The Telix SDK and mesh for browsers and Node.js: pairing, devices, friends, presence, encrypted messages and file streams, AI on your own devices, tunnels |
-| [`node/`](node) | The native node: an always-on member of the mesh for Macs, Linux boxes, Raspberry Pis and cloud servers, plus `anchor.sh` to set up an anchor |
-| [`install/`](install) | The one-line installers for the native node (`install.sh` for macOS and Linux, `install.ps1` for Windows) |
+| [`node/`](node) | The native node and the `telix` command (`telix node install`, `status`, `logs`, `update`…): an always-on member of the mesh for Macs, Windows PCs, Linux boxes, Raspberry Pis and cloud servers, plus `build.mjs` to package it and `anchor.sh` to set up an anchor |
+| [`install/`](install) | The installers for the native node (`install.sh` for macOS and Linux, `install.ps1` for Windows) |
 | [`flower/`](flower) | An example of federated learning ([Flower](https://flower.ai)) running across your devices through Telix tunnels |
 | [`tests/sim.mjs`](tests/sim.mjs) | An in-memory simulation of the mesh with hundreds of peers |
 
@@ -23,7 +23,8 @@ This repository holds the open-source parts of Telix:
   private AI to your own app with the SDK.
 - **[Run an anchor](docs/run-an-anchor.md)**: lend the network an always-on server with a public
   address, set up in one command.
-- **[Run a node](docs/run-a-node.md)**: run Telix on a computer at home, as one of your devices.
+- **[Run a node](docs/run-a-node.md)**: run Telix on a computer at home, as one of your devices,
+  with `telix node install`.
 
 ## How it works
 
