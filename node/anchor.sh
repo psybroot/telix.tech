@@ -79,7 +79,12 @@ cmd_setup() {
     docker compose -f "$DIR/node/docker-compose.yml" down 2>/dev/null || true
     rm -rf "$DIR"
   fi
-  if [ -d "$DIR/.git" ]; then git -C "$DIR" pull --ff-only; else git clone --depth 1 "$REPO" "$DIR"; fi
+  # Fetch and reset rather than pull, so a rewritten history upstream can't block an update.
+  if [ -d "$DIR/.git" ]; then
+    git -C "$DIR" fetch --depth 1 origin main && git -C "$DIR" reset --hard FETCH_HEAD
+  else
+    git clone --depth 1 "$REPO" "$DIR"
+  fi
 
   echo "== build and start"
   cd "$DIR"

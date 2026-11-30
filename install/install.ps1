@@ -59,4 +59,4 @@ if ($Join) { $opts += @('--join', $Join) }
 if ($Name) { $opts += @('--name', $Name) }
 if ($DropDir) { $opts += @('--drop-dir', $DropDir) }
 if ($AiContacts) { $opts += '--ai-contacts' }
-& (Join-Path $dest 'bin\node.exe') (Join-Path $dest 'telix.mjs') @opts
+& (Join-Path $dest 'telix.exe') @opts

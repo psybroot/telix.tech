@@ -31,6 +31,7 @@ const DEFAULTS = {
   connectTimeoutMs: 12_000,
   bootstrapTimeoutMs: 5_000, // first links on join: give up on a silent peer sooner
   readyEarly: false,       // ready once the bridge answers; build threads in the background
+  readyAfterLinks: false,  // ready once the first links are up; lookups finish in the background
   extraIdleMs: 120_000,    // close idle links that don't fit the table
   role: "peer",            // "anchor" (always-on node), "peer" (device) or "tab" (browser tab)
   anchorLinks: 2,          // threads to anchors we keep open even when idle
@@ -204,6 +205,12 @@ export class MeshCore extends EventTarget {
       // The bridge already gives presence for our devices and contacts, and threads for a
       // drop open on demand, so there's nothing to wait for: build the web in the background.
       this.built = build().catch(() => {});
+    } else if (this.opts.readyAfterLinks && server) {
+      // Native nodes: ready once the first links are up. The lookups that fill the routing
+      // table follow in the background, so peers that left recently (each unanswered lookup
+      // waits rpcTimeoutMs) can't hold up the start.
+      await this._bootstrap();
+      this.built = this._refresh(true).then(() => this._progress("linked")).catch(() => {});
     } else {
       await build();
       this.built = Promise.resolve();
