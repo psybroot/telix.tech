@@ -163,12 +163,16 @@ async function detectReachability(iceServers, rtcConfig) {
   try {
     pc.createDataChannel("probe");
     await pc.setLocalDescription(await pc.createOffer());
-    await new Promise((resolve) => {
-      const t = setTimeout(resolve, 5_000);
-      pc.onicegatheringstatechange = () => {
-        if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
-      };
-    });
+    // Gathering can finish during setLocalDescription (it does under Deno), before a
+    // listener added now would hear about it, so check the state first.
+    if (pc.iceGatheringState !== "complete") {
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 5_000);
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+        };
+      });
+    }
     const hosts = [];
     const reflexive = [];
     for (const line of (pc.localDescription?.sdp ?? "").split(/\r?\n/)) {
@@ -234,7 +238,8 @@ async function main() {
     keys,
     device: config.name,
     store: fileStore(config.dataDir),
-    meshOptions: { RTCPeerConnection, rtcConfig, mapIceServers, role },  // k, link caps etc. come from ROLE_DEFAULTS in mesh-core
+    // readyAfterLinks: report joined once the first links are up; lookups finish in the background.
+    meshOptions: { RTCPeerConnection, rtcConfig, mapIceServers, role, readyAfterLinks: true },  // k, link caps etc. come from ROLE_DEFAULTS in mesh-core
   });
   const mesh = telix.mesh;
 

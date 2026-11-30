@@ -288,7 +288,8 @@ class WebRTCLink {
         }
       } else if (data.candidate) {
         // Candidates can arrive before the offer/answer; hold them until then.
-        if (this.pc.remoteDescription) await this.pc.addIceCandidate(data.candidate).catch(() => {});
+        // (Some RTCPeerConnections report { sdp: "" } rather than null before one is set.)
+        if (this.pc.remoteDescription?.sdp) await this.pc.addIceCandidate(data.candidate).catch(() => {});
         else this.pending.push(data.candidate);
       }
     } catch {
