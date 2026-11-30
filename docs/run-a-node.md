@@ -85,7 +85,7 @@ says how).
 
 | Command | What it does |
 |---|---|
-| `telix node install [options]` | Set this computer up as a node, or update its settings. `--join "<link>"` pairs it, `--name`, `--drop-dir <folder>`, `--ai on\|off\|auto`, `--ai-friends` |
+| `telix node install [options]` | Set this computer up as a node, or update its settings. `--join "<link>"` pairs it, `--name`, `--drop-dir <folder>`, `--ai on\|off\|auto`, `--ai-contacts` |
 | `telix node status` | Whether it's running, its links, whether it's paired, AI, clock, folders |
 | `telix node logs [--lines N]` | Its recent log |
 | `telix node restart` | Restart it |
@@ -117,7 +117,7 @@ ollama pull llama3.2
 
 The node finds Ollama by itself, and an **Ask AI** button appears next to it on your other
 devices. It offers every model Ollama has. Only your own devices can use it, unless you install
-with `--ai-friends`. Answers come from your computer; nothing goes to a cloud AI.
+with `--ai-contacts`. Answers come from your computer; nothing goes to a cloud AI.
 
 ## An always-on Mac
 
@@ -160,7 +160,7 @@ Variables set in the environment win over the file.
 | `TELIX_UDP_PORTS` | any | WebRTC UDP port range, e.g. `40000-40100`, for firewalls |
 | `TELIX_AI` | `auto` | offer local AI: `auto` (if Ollama answers), `on` or `off` |
 | `TELIX_OLLAMA_URL` | `http://127.0.0.1:11434` | where Ollama is |
-| `TELIX_AI_FRIENDS` | off | `1` lets friends use this node's AI too |
+| `TELIX_AI_CONTACTS` | off | `1` lets contacts use this node's AI too |
 | `TELIX_DOH` | `on` | DNS over HTTPS: `on` (Cloudflare 1.1.1.1), `off`, or your own endpoints, comma-separated |
 | `TELIX_DOH_STRICT` | off | `1` never falls back to the system's DNS |
 | `TELIX_EXPOSE` | none | ports your other devices may reach here, e.g. `8000,22` |

@@ -4,7 +4,7 @@
 #   curl -fsSL https://telix.tech/install.sh | sh
 #   curl -fsSL https://telix.tech/install.sh | sh -s -- --join "<link from My devices → + Add a device>"
 #
-# Anything after "--" goes to "telix node install" (--join, --name, --drop-dir, --ai-friends).
+# Anything after "--" goes to "telix node install" (--join, --name, --drop-dir, --ai-contacts).
 # Installs into ~/.telix/app (no sudo needed) and puts "telix" in ~/.local/bin.
 # TELIX_DL overrides where downloads come from (default https://dl.telix.tech).
 set -eu

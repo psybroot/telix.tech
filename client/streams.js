@@ -5,7 +5,7 @@
 // chunks in flight and resends any that aren't acknowledged, so a file still
 // arrives if a relay drops something or a thread changes mid-transfer.
 //
-// Your own devices accept drops automatically; friends are asked first;
+// Your own devices accept drops automatically; contacts are asked first;
 // anyone else is ignored.
 
 import { b64u, fromB64u } from "./kademlia.js";
@@ -53,7 +53,7 @@ export class Transfers {
     return this._snap(x);
   }
 
-  /** Accept or decline an incoming offer (friends' drops wait for this). */
+  /** Accept or decline an incoming offer (contacts' drops wait for this). */
   accept(xid) {
     const x = this.all.get(xid);
     if (!x || x.dir !== "in" || x.status !== "offered") return;
@@ -160,7 +160,7 @@ export class Transfers {
     const count = Math.max(1, Math.ceil(size / CHUNK));
     if (!Number.isSafeInteger(size) || size < 0 || size > MAX_SIZE || op.count !== count || op.chunk !== CHUNK) return;
     const x = {
-      xid: op.xid, dir: "in", from, label: this.t.nameOf(from), friend: rel.kind === "friend",
+      xid: op.xid, dir: "in", from, label: this.t.nameOf(from), contact: rel.kind === "contact",
       name: cleanFileName(op.name), size, type: typeof op.type === "string" ? op.type.slice(0, 100) : "",
       count, chunks: new Array(count), got: 0, done: 0, status: "offered", started: Date.now(),
     };
@@ -225,7 +225,7 @@ export class Transfers {
     return {
       xid: x.xid, dir: x.dir, name: x.name, size: x.size, type: x.type, done: x.done,
       status: x.status, label: x.label, peer: x.dir === "out" ? x.peer : x.from,
-      friend: !!x.friend, error: x.error, blob: x.blob, started: x.started,
+      contact: !!x.contact, error: x.error, blob: x.blob, started: x.started,
     };
   }
 
