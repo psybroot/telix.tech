@@ -1,41 +1,42 @@
 #!/usr/bin/env node
-// Build the downloadable "telix" program for every platform.
+// Build the downloadable "telix" program for every platform, as one file each.
 //
 //   cd node && npm install && node build.mjs                 all targets → ../dist/
 //   node build.mjs --targets darwin-arm64,win32-x64          just some
-//   node build.mjs --targets linux-x64 --node-binary "$(which node)"   reuse a local Node.js (offline tests)
 //
-// Each target is one folder, packed as telix-<version>-<target>.tar.gz:
-//   bin/node (node.exe)        the official Node.js runtime for that platform
-//   telix.mjs                  the CLI + node + client code, bundled into one file
-//   node_modules/              node-datachannel with only that platform's WebRTC library
+// Each target is compiled with `deno compile`: Deno's runtime (denort, from Deno's GitHub
+// releases, checked against its published SHA-256), the CLI + node + client code, and that
+// platform's WebRTC library (node-datachannel), all in one executable. The archive
+// telix-<version>-<target>.tar.gz holds one folder with:
+//   telix (telix.exe)          the program
 //   telix-app.json             version and target; marks an installed copy
-//   LICENSE-node               Node.js's licence (we redistribute its binary)
+//   LICENSE-deno               Deno's licence (we redistribute its runtime)
 // plus dist/latest.json (what "telix node update" and the installers read) and SHA256SUMS.
 //
-// Upload everything in dist/ to the download location (https://dl.telix.tech/ by default).
+// Deno has no musl (Alpine) targets, so those builds are left out for now.
+// Building needs Node.js 22+ and network access to registry.npmjs.org and github.com.
+// Upload everything in dist/ to the download location (https://dl.telix.tech by default).
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile, chmod, copyFile, stat } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { createRequire } from "node:module";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
+const require = createRequire(import.meta.url);
 
-// target → [Node.js download, node-datachannel prebuild package]
+// target → [Deno target triple, node-datachannel prebuild package]
 const TARGETS = {
-  "darwin-arm64":     ["darwin-arm64", "darwin-arm64"],
-  "darwin-x64":       ["darwin-x64", "darwin-x64"],
-  "linux-x64":        ["linux-x64", "linux-x64-gnu"],
-  "linux-arm64":      ["linux-arm64", "linux-arm64-gnu"],
-  "linux-x64-musl":   ["linux-x64-musl", "linux-x64-musl"],
-  "linux-arm64-musl": ["linux-arm64-musl", "linux-arm64-musl"],
-  "win32-x64":        ["win-x64", "win32-x64-msvc"],
-  "win32-arm64":      ["win-arm64", "win32-arm64-msvc"],
+  "darwin-arm64": ["aarch64-apple-darwin", "darwin-arm64"],
+  "darwin-x64":   ["x86_64-apple-darwin", "darwin-x64"],
+  "linux-x64":    ["x86_64-unknown-linux-gnu", "linux-x64-gnu"],
+  "linux-arm64":  ["aarch64-unknown-linux-gnu", "linux-arm64-gnu"],
+  "win32-x64":    ["x86_64-pc-windows-msvc", "win32-x64-msvc"],
+  "win32-arm64":  ["aarch64-pc-windows-msvc", "win32-arm64-msvc"],
 };
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => {
@@ -46,19 +47,20 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
 const pkg = JSON.parse(await readFile(join(HERE, "package.json"), "utf8"));
 const lock = JSON.parse(await readFile(join(HERE, "package-lock.json"), "utf8"));
 const VERSION = pkg.version;
-const NODE_VERSION = String(args["node-version"] ?? process.versions.node).replace(/^v/, "");
 const OUT = join(ROOT, String(args.out ?? "dist"));
 const targets = args.targets ? String(args.targets).split(",") : Object.keys(TARGETS);
 for (const t of targets) if (!TARGETS[t]) throw new Error(`unknown target ${t}; known: ${Object.keys(TARGETS).join(", ")}`);
-if (Number(NODE_VERSION.split(".")[0]) < 22) throw new Error(`Node.js ${NODE_VERSION} is too old; the node needs 22+`);
 
+const DENO = require.resolve("deno/bin.cjs");            // the deno CLI, a dev dependency
+const DENO_VERSION = require("deno/package.json").version;
 const lockVersion = (name) => {
   const v = lock.packages?.[`node_modules/${name}`]?.version;
   if (!v) throw new Error(`${name} isn't in node/package-lock.json; run npm install in node/`);
   return v;
 };
+// What the node needs at run time, besides its own code (see package.json "dependencies").
+const RUNTIME_PACKAGES = ["node-datachannel", "detect-libc", "undici"].map((n) => [n, lockVersion(n)]);
 const NDC_VERSION = lockVersion("node-datachannel");
-const LIBC_VERSION = lockVersion("detect-libc");
 
 const log = (...a) => console.log(...a);
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
@@ -69,110 +71,80 @@ async function download(url) {
   return Buffer.from(await r.arrayBuffer());
 }
 
-// ---------------------------------------------------------------- 1. bundle (same for every target)
-
 const work = await mkdtemp(join(tmpdir(), "telix-build-"));
-const bundle = join(work, "telix.mjs");
-log(`telix ${VERSION}: Node.js ${NODE_VERSION}, node-datachannel ${NDC_VERSION}`);
-await build({
-  entryPoints: [join(HERE, "cli.mjs")],
-  outfile: bundle,
-  bundle: true,
-  platform: "node",
-  format: "esm",
-  target: "node22",
-  // Loaded from node_modules at run time: it picks its WebRTC library by platform.
-  external: ["node-datachannel", "node-datachannel/*"],
-  // Bundled CommonJS (undici) still calls require() for Node built-ins.
-  banner: { js: "import { createRequire as __telixRequire } from 'node:module'; const require = __telixRequire(import.meta.url);" },
-  legalComments: "eof",
-  logLevel: "warning",
-});
-
-// ---------------------------------------------------------------- 2. per-target folders
+log(`telix ${VERSION}: Deno ${DENO_VERSION}, node-datachannel ${NDC_VERSION}`);
 
 const npmCache = new Map();
-/** Unpack an npm package (verified against the registry's integrity hash) into dest. */
+/** Unpack an npm package (checked against the registry's integrity hash) into dest. */
 async function npmPackage(name, version, dest) {
-  if (!npmCache.has(`${name}@${version}`)) {
+  const key = `${name}@${version}`;
+  if (!npmCache.has(key)) {
     const meta = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}/${version}`).then((r) => {
-      if (!r.ok) throw new Error(`${name}@${version}: HTTP ${r.status}`);
+      if (!r.ok) throw new Error(`${key}: HTTP ${r.status}`);
       return r.json();
     });
     const tgz = await download(meta.dist.tarball);
     const [alg, want] = meta.dist.integrity.split("-");
-    if (createHash(alg).update(tgz).digest("base64") !== want) throw new Error(`${name}@${version}: integrity mismatch`);
+    if (createHash(alg).update(tgz).digest("base64") !== want) throw new Error(`${key}: integrity mismatch`);
     const file = join(work, `${name.replace("/", "_")}-${version}.tgz`);
     await writeFile(file, tgz);
-    npmCache.set(`${name}@${version}`, file);
+    npmCache.set(key, file);
   }
   await mkdir(dest, { recursive: true });
-  execFileSync("tar", ["-xzf", npmCache.get(`${name}@${version}`), "-C", dest, "--strip-components=1"]);
+  execFileSync("tar", ["-xzf", npmCache.get(key), "-C", dest, "--strip-components=1"]);
 }
 
-const shasums = new Map();
-async function nodeShasums(base) {
-  if (!shasums.has(base)) shasums.set(base, (await download(`${base}/SHASUMS256.txt`)).toString("utf8"));
-  return shasums.get(base);
-}
-
-/** Fetch the official Node.js binary (and licence) for a target into bin/. */
-async function nodeRuntime(nodeName, dest) {
-  const isWin = nodeName.startsWith("win-");
-  const musl = nodeName.endsWith("-musl");
-  const base = musl
-    ? `https://unofficial-builds.nodejs.org/download/release/v${NODE_VERSION}`
-    : `https://nodejs.org/dist/v${NODE_VERSION}`;
-  const stem = `node-v${NODE_VERSION}-${nodeName}`;
-  const file = `${stem}.${isWin ? "zip" : "tar.gz"}`;
-  const archive = await download(`${base}/${file}`);
-  const line = (await nodeShasums(base)).split("\n").find((l) => l.trim().endsWith(`  ${file}`));
-  if (!line || line.split(/\s+/)[0] !== sha256(archive)) throw new Error(`${file}: checksum mismatch`);
-  const tmp = join(work, stem);
-  await mkdir(tmp, { recursive: true });
-  await writeFile(join(tmp, file), archive);
-  await mkdir(join(dest, "bin"), { recursive: true });
-  if (isWin) {
-    execFileSync("unzip", ["-q", "-o", join(tmp, file), `${stem}/node.exe`, `${stem}/LICENSE`, "-d", tmp]);
-    await copyFile(join(tmp, stem, "node.exe"), join(dest, "bin", "node.exe"));
-  } else {
-    execFileSync("tar", ["-xzf", join(tmp, file), "-C", tmp, `${stem}/bin/node`, `${stem}/LICENSE`]);
-    await copyFile(join(tmp, stem, "bin", "node"), join(dest, "bin", "node"));
-    await chmod(join(dest, "bin", "node"), 0o755);
-  }
-  await copyFile(join(tmp, stem, "LICENSE"), join(dest, "LICENSE-node"));
+/** Deno's runtime for a target, from its GitHub release, checked against the published SHA-256. */
+async function denort(triple) {
+  const base = `https://github.com/denoland/deno/releases/download/v${DENO_VERSION}`;
+  const name = `denort-${triple}.zip`;
+  const zip = await download(`${base}/${name}`);
+  // Usually "<hash>  <file>"; the Windows ones are PowerShell's "Hash : <HASH>" layout.
+  const want = (await download(`${base}/${name}.sha256sum`)).toString("utf8").match(/\b[0-9a-f]{64}\b/i)?.[0]?.toLowerCase();
+  if (sha256(zip) !== want) throw new Error(`${name}: checksum mismatch`);
+  const dir = join(work, "denort", triple);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, name), zip);
+  execFileSync("unzip", ["-q", "-o", join(dir, name), "-d", dir]);
+  return join(dir, triple.includes("windows") ? "denort.exe" : "denort");
 }
 
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
-const manifest = { version: VERSION, node: NODE_VERSION, built: new Date().toISOString(), targets: {} };
+const manifest = { version: VERSION, deno: DENO_VERSION, built: new Date().toISOString(), targets: {} };
 
 for (const t of targets) {
-  const [nodeName, ndcName] = TARGETS[t];
+  const [triple, ndcName] = TARGETS[t];
   const name = `telix-${VERSION}-${t}`;
-  const dir = join(work, "out", name);
   log(`· ${t}`);
   try {
-    if (args["node-binary"]) {
-      await mkdir(join(dir, "bin"), { recursive: true });
-      const bin = join(dir, "bin", t.startsWith("win32") ? "node.exe" : "node");
-      await copyFile(String(args["node-binary"]), bin);
-      await chmod(bin, 0o755);
-    } else {
-      await nodeRuntime(nodeName, dir);
+    // A source tree for this platform only: the code, plus node_modules with just its WebRTC library.
+    const src = join(work, "src", t);
+    await mkdir(join(src, "node"), { recursive: true });
+    await cp(join(ROOT, "client"), join(src, "client"), { recursive: true });
+    for (const f of ["cli.mjs", "telix-node.mjs", "doh.mjs", "package.json"]) {
+      await copyFile(join(HERE, f), join(src, "node", f));
     }
-    await copyFile(bundle, join(dir, "telix.mjs"));
-    const nm = join(dir, "node_modules");
-    await npmPackage("node-datachannel", NDC_VERSION, join(nm, "node-datachannel"));
+    const nm = join(src, "node", "node_modules");
+    for (const [n, v] of RUNTIME_PACKAGES) await npmPackage(n, v, join(nm, n));
     await npmPackage(`@node-datachannel/${ndcName}`, NDC_VERSION, join(nm, "@node-datachannel", ndcName));
-    await npmPackage("detect-libc", LIBC_VERSION, join(nm, "detect-libc"));
     // Only the compiled JS is needed at run time; drop sources, maps and docs.
     for (const junk of ["src", "dist/types", "API.md", "BULDING.md", "CMakeLists.txt"]) {
       await rm(join(nm, "node-datachannel", junk), { recursive: true, force: true });
     }
+    for (const junk of ["docs", "types"]) await rm(join(nm, "undici", junk), { recursive: true, force: true });
     execFileSync("find", [nm, "-name", "*.map", "-delete"]);
+
+    const dir = join(work, "out", name);
+    await mkdir(dir, { recursive: true });
+    const exe = join(dir, t.startsWith("win32") ? "telix.exe" : "telix");
+    execFileSync(process.execPath, [DENO, "compile", "-A", "--no-check", "--quiet",
+      "--target", triple, "--output", exe, join(src, "node", "cli.mjs")],
+      { cwd: join(src, "node"), env: { ...process.env, DENO_NO_UPDATE_CHECK: "1", DENORT_BIN: await denort(triple) }, stdio: ["ignore", "ignore", "inherit"] });
+    if (!t.startsWith("win32")) await chmod(exe, 0o755);
+    await copyFile(require.resolve("deno/LICENSE"), join(dir, "LICENSE-deno"));
     await writeFile(join(dir, "telix-app.json"),
-      JSON.stringify({ version: VERSION, target: t, node: NODE_VERSION, nodeDatachannel: NDC_VERSION }, null, 2) + "\n");
+      JSON.stringify({ version: VERSION, target: t, deno: DENO_VERSION, nodeDatachannel: NDC_VERSION }, null, 2) + "\n");
 
     const tarball = `${name}.tar.gz`;
     execFileSync("tar", ["-czf", join(OUT, tarball), "-C", join(work, "out"), name]);

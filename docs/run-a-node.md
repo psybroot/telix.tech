@@ -10,8 +10,9 @@ Raspberry Pi or a home server. Join it to your devices and it can:
 It works behind a home router, with no ports to open. If it has a public address it becomes an
 anchor by itself (see [Run an anchor](run-an-anchor.md)).
 
-The node is installed as the `telix` command. It sets itself up to start when you log in and to
-restart if it stops, keeps its key and pairing in `~/.telix`, and needs no administrator rights.
+The node is installed as the `telix` command: one self-contained program, with nothing else to
+install first. It sets itself up to start when you log in and to restart if it stops, keeps its
+key and pairing in `~/.telix`, and needs no administrator rights.
 
 > **Status:** the installer has been tested on macOS (Apple silicon). Windows and Linux builds are
 > made the same way but haven't been tried on real machines yet. The one-line install from
@@ -20,9 +21,11 @@ restart if it stops, keeps its key and pairing in `~/.telix`, and needs no admin
 
 ## What you need
 
-- macOS, Windows 10 or newer, or 64-bit Linux (including 64-bit Raspberry Pi OS; the 32-bit one
-  isn't supported)
-- To build the download yourself: [Node.js](https://nodejs.org) 22 or newer and git
+- macOS, Windows 10 or newer, or 64-bit Linux with glibc (Debian, Ubuntu, Fedora, 64-bit
+  Raspberry Pi OS…). Alpine and other musl-based systems, and 32-bit Raspberry Pi OS, aren't
+  supported yet.
+- To build the download yourself: [Node.js](https://nodejs.org) 22 or newer, git, and internet
+  access to npm and GitHub
 - Telix open in a browser where telix.tech is already one of your devices, to make the pairing link
 
 ## Install
@@ -51,8 +54,8 @@ TELIX_DL=file://$PWD/../dist sh ../dist/install.sh --join "<the link>"
 ```
 
 `TELIX_DL` tells the installer to take the download from your `dist/` folder instead of
-`dl.telix.tech`. The installer checks the file's checksum, unpacks it into `~/.telix/app`, puts
-`telix` in `~/.local/bin`, sets up the background service and pairs the node.
+`dl.telix.tech`. The installer checks the file's checksum, unpacks the `telix` program into
+`~/.telix/app`, links it from `~/.local/bin`, sets up the background service and pairs the node.
 
 ### The pairing link
 
@@ -190,6 +193,7 @@ tab runs Telix at a time. The others say so and offer **Use Telix here**.
 | `Not paired yet` after installing | As above | As above |
 | `Installed, but the node isn't answering yet` | It's still starting | Wait a moment, then `telix node status`; if it still isn't running, `telix node logs` |
 | `telix: command not found` | `~/.local/bin` isn't on your PATH | Open a new terminal, or add it (the installer says how) |
+| `Alpine and other musl-based Linux systems aren't supported yet` | The downloads are built for glibc | Use a glibc-based distribution, or run the node from the repo (below) |
 | Drops don't arrive, or a device shows "isn't reachable" | The sending browser has two Telix tabs running old code, or no threads | Close extra telix.tech tabs (or quit and reopen the browser), reload, check **threads** is above 0 |
 | `clock` not ok; Drops fail | The computer's clock is more than a minute off | Turn on automatic date and time |
 | `ai: off` | Ollama isn't running | Start Ollama, then `telix node restart` |
@@ -216,16 +220,21 @@ from the repo's top folder.
 
 ## Build the downloads
 
-`node/build.mjs` packages the node for each platform: the official Node.js runtime, the node and
-SDK bundled into one file, and that platform's WebRTC library. Each download is about 40 MB.
+`node/build.mjs` compiles the node for each platform with
+[`deno compile`](https://docs.deno.com/runtime/reference/cli/compile/): Deno's runtime, the
+node and SDK, and that platform's WebRTC library (node-datachannel), all in one executable. Deno
+is a dev dependency, installed by `npm install`; its runtime for each platform comes from Deno's
+GitHub releases and is checked against the SHA-256 published there. Each download is 31–37 MB
+and unpacks to one 74–109 MB file (smallest on Apple silicon, largest on Linux).
 
 ```bash
 cd node && npm install
 npm run build -- --targets darwin-arm64    # or leave out --targets for every platform
 ```
 
-Targets: `darwin-arm64`, `darwin-x64`, `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`,
-`linux-x64-musl`, `linux-arm64-musl`. It writes `dist/telix-<version>-<target>.tar.gz`,
+Targets: `darwin-arm64`, `darwin-x64`, `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`.
+Deno has no musl (Alpine) targets, so there are no Alpine builds yet. It writes
+`dist/telix-<version>-<target>.tar.gz`,
 `latest.json` (versions and checksums, read by the installers and `telix node update`),
 `SHA256SUMS`, and copies of `install.sh` and `install.ps1`. Publishing is uploading `dist/` to the
 download location.

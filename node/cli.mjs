@@ -33,9 +33,18 @@ const isMac = platform === "darwin";
 const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
 const SCRIPT = fileURLToPath(import.meta.url);
-const NODE = process.execPath;
+const EXE = process.execPath;
+// The downloads are Deno-compiled: the executable is the whole program, and its code lives
+// inside it. From a git checkout, this script runs under Node.js (or `deno run`).
+const COMPILED = typeof globalThis.Deno !== "undefined" && /deno-compile/.test(import.meta.url);
+/** The command line that runs this telix. */
+const SELF = COMPILED ? [EXE]
+  : typeof globalThis.Deno !== "undefined" ? [EXE, "run", "-A", SCRIPT]
+  : [EXE, SCRIPT];
+/** Where this copy lives: the installed version folder, or node/ in a checkout. */
+const APP_DIR = COMPILED ? dirname(EXE) : dirname(SCRIPT);
 // Installed copies carry telix-app.json next to the script; a git checkout doesn't.
-const APP_INFO = readJson(join(dirname(SCRIPT), "telix-app.json"));
+const APP_INFO = readJson(join(APP_DIR, "telix-app.json"));
 const VERSION = APP_INFO?.version ?? readJson(join(dirname(SCRIPT), "package.json"))?.version ?? "dev";
 
 const DATA_DIR = process.env.TELIX_DATA_DIR ?? join(homedir(), ".telix");
@@ -139,17 +148,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** linux-x64, linux-x64-musl, darwin-arm64, win32-x64 … the name of a download. */
 function target() {
   let t = `${platform}-${process.arch}`;
-  if (platform === "linux" && !process.report?.getReport?.().header?.glibcVersionRuntime) t += "-musl";
+  // Deno builds are glibc only; from a checkout, Node.js can tell glibc from musl (Alpine).
+  if (platform === "linux" && !COMPILED && !process.report?.getReport?.().header?.glibcVersionRuntime) t += "-musl";
   return t;
 }
 
 // ---------------------------------------------------------------- service backends
 // Each backend: install(cmd), uninstall(), restart(), state() → { installed, running, detail }
 
-/** What the service runs: this Node.js, this script, "node run". */
+/** What the service runs: this telix, "node run". */
 function serviceCommand() {
-  const versionDir = APP_INFO ? dirname(SCRIPT) : null;
-  return { node: NODE, script: SCRIPT, cwd: versionDir ?? dirname(SCRIPT) };
+  return { argv: [...SELF, "node", "run"], cwd: APP_DIR };
 }
 
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -157,7 +166,7 @@ const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const mac = {
   plist: join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`),
   domain: () => `gui/${process.getuid()}`,
-  async install({ node, script, cwd }) {
+  async install({ argv, cwd }) {
     await mkdir(dirname(this.plist), { recursive: true });
     await mkdir(dirname(LOG_FILE), { recursive: true });
     await writeFile(this.plist, `<?xml version="1.0" encoding="UTF-8"?>
@@ -168,10 +177,7 @@ const mac = {
   <key>Label</key><string>${LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${xml(node)}</string>
-    <string>${xml(script)}</string>
-    <string>node</string>
-    <string>run</string>
+${argv.map((a) => `    <string>${xml(a)}</string>`).join("\n")}
   </array>
   <key>WorkingDirectory</key><string>${xml(cwd)}</string>
   <key>RunAtLoad</key><true/>
@@ -224,7 +230,7 @@ const linux = {
       : `/etc/systemd/system/${UNIT}.service`;
   },
   sc(...args) { return run("systemctl", [...(this.user ? ["--user"] : []), ...args]); },
-  async install({ node, script, cwd }) {
+  async install({ argv, cwd }) {
     if (!existsSync("/run/systemd/system") || !run("systemctl", ["--version"]).ok) {
       throw new Error("this system has no systemd. Run \"telix node run\" under your own process manager instead.");
     }
@@ -237,7 +243,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=${q(node)} ${q(script)} node run
+ExecStart=${argv.map(q).join(" ")}
 WorkingDirectory=${q(cwd)}
 Restart=always
 RestartSec=5
@@ -277,11 +283,11 @@ WantedBy=${this.user ? "default.target" : "multi-user.target"}
 
 const win = {
   launcher: join(dirname(APP_ROOT), "run-node.cmd"),
-  async install({ node, script, cwd }) {
+  async install({ argv, cwd }) {
     await mkdir(dirname(this.launcher), { recursive: true });
     // cmd does the log redirect; conhost --headless keeps any window from appearing.
     await writeFile(this.launcher,
-      `@echo off\r\nrem Written by "telix node install".\r\ncd /d "${cwd}"\r\n"${node}" "${script}" node run >> "${LOG_FILE}" 2>&1\r\n`);
+      `@echo off\r\nrem Written by "telix node install".\r\ncd /d "${cwd}"\r\n${argv.map((a) => `"${a}"`).join(" ")} >> "${LOG_FILE}" 2>&1\r\n`);
     const r = ps(`
 $ErrorActionPreference = 'Stop'
 $a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ('--headless "' + ${psq(this.launcher)} + '"')
@@ -324,7 +330,7 @@ async function installShim() {
   const binDir = join(APP_ROOT, "bin");
   await mkdir(binDir, { recursive: true });
   if (isWin) {
-    await writeFile(join(binDir, "telix.cmd"), `@echo off\r\n"${NODE}" "${SCRIPT}" %*\r\n`);
+    await writeFile(join(binDir, "telix.cmd"), `@echo off\r\n${SELF.map((a) => `"${a}"`).join(" ")} %*\r\n`);
     const r = ps(`
 $bin = ${psq(binDir)}
 $p = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -335,7 +341,7 @@ if (-not (($p -split ';') -contains $bin)) {
     return r.out === "added" ? `${binDir} was added to your PATH; open a new terminal to use "telix".` : null;
   }
   const shim = join(binDir, "telix");
-  await writeFile(shim, `#!/bin/sh\n# Written by "telix node install".\nexec "${NODE}" "${SCRIPT}" "$@"\n`);
+  await writeFile(shim, `#!/bin/sh\n# Written by "telix node install".\nexec ${SELF.map((a) => `"${a}"`).join(" ")} "$@"\n`);
   await chmod(shim, 0o755);
   const linkDir = isRoot ? "/usr/local/bin" : join(homedir(), ".local", "bin");
   const link = join(linkDir, "telix");
@@ -355,7 +361,7 @@ if (-not (($p -split ';') -contains $bin)) {
 async function pruneVersions() {
   if (!APP_INFO) return;
   const dir = join(APP_ROOT, "versions");
-  const current = dirname(SCRIPT);
+  const current = APP_DIR;
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
   const others = entries.filter((e) => e.isDirectory() && join(dir, e.name) !== current)
     .map((e) => e.name).sort(compareVersions);
@@ -543,8 +549,8 @@ async function cmdUpdate(opts) {
   await rm(archive, { force: true });
 
   // The new version re-registers the service with its own paths and restarts it.
-  const newNode = join(dest, "bin", isWin ? "node.exe" : "node");
-  const r = spawnSync(newNode, [join(dest, "telix.mjs"), "node", "install", "--quiet"], { stdio: "inherit" });
+  const newExe = join(dest, isWin ? "telix.exe" : "telix");
+  const r = spawnSync(newExe, ["node", "install", "--quiet"], { stdio: "inherit" });
   if (r.status !== 0) fail("the new version couldn't install itself; the old one is still in place");
   say(`Updated to ${manifest.version} and restarted.`);
 }
