@@ -39,7 +39,8 @@ devices online, and a clock offset under a second or two.
 
 ## Keep it updated
 
-Run the same command again. It pulls the latest code and rebuilds. The node's key is kept in a
+Run the same command again. It fetches the latest code and resets `/opt/telix` to it (so local
+changes there are discarded), then rebuilds. The node's key is kept in a
 Docker volume, so it keeps the same ID.
 
 ## Check on it
