@@ -41,7 +41,7 @@ esac
 if [ "$os" = darwin ] && [ "$arch" = x64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then arch=arm64; fi
 target="$os-$arch"
 if [ "$os" = linux ] && { ldd --version 2>&1 | grep -qi musl || ls /lib/ld-musl-* >/dev/null 2>&1; }; then
-  target="$target-musl"
+  die "Alpine and other musl-based Linux systems aren't supported yet; use a glibc-based one (Debian, Ubuntu, Fedora, Raspberry Pi OS...)"
 fi
 
 # ---- find the latest version for it
@@ -67,4 +67,4 @@ rm -rf "$dest"
 mkdir -p "$dest"
 tar -xzf "$tmp/$file" -C "$dest" --strip-components=1
 
-"$dest/bin/node" "$dest/telix.mjs" node install "$@"
+"$dest/telix" node install "$@"

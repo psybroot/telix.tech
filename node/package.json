@@ -1,6 +1,6 @@
 {
   "name": "telix-node",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Telix native node: an always-on member of the Telix mesh",
@@ -20,6 +20,6 @@
     "undici": "^6.29.1"
   },
   "devDependencies": {
-    "esbuild": "^0.25.0"
+    "deno": "2.9.6"
   }
 }
