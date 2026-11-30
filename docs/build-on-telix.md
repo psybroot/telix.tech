@@ -1,6 +1,6 @@
 # Build on Telix
 
-Telix gives your app your users' own devices and friends on one private network: pairing by QR
+Telix gives your app your users' own devices and contacts on one private network: pairing by QR
 code or link, presence, encrypted messages, file transfers and AI running on their own computers.
 There are no accounts and no app servers to run. Telix Drop, at [telix.tech](https://telix.tech),
 is the first app built this way.
@@ -30,7 +30,7 @@ import { Telix, parseInvite } from "telix/client/sdk.js";
 
 const telix = await Telix.start({
   url: "https://telix.tech",   // the bridge; defaults to the page's own origin
-  owner: "Ada",                // the user's name, shown to their friends
+  owner: "Ada",                // the user's name, shown to their contacts
   device: "Ada's laptop",      // this device's name
 });
 
@@ -42,17 +42,17 @@ same ID. In the browser it uses IndexedDB. In Node.js, or to choose where it goe
 `store: { get(key), set(key, value) }` (both may return promises). `memoryStore()` is a throwaway
 store for tests.
 
-Two more options help a UI feel fast: `onLoad(telix)` runs as soon as saved devices and friends are
+Two more options help a UI feel fast: `onLoad(telix)` runs as soon as saved devices and contacts are
 loaded, before the network is up, and `onProgress({ stage, linked, want })` reports start-up stages.
 
-## Pair devices and friends
+## Pair devices and contacts
 
-A user's own devices form their **web**. Friends are other people's webs. Both are added the same
+A user's own devices form their **web**. Contacts are other people's webs. Both are added the same
 way: one device makes an invite, the other opens it.
 
 ```js
 // On the device that invites: show this as a QR code or a link.
-const { url } = telix.createInvite("device");   // or "friend"
+const { url } = telix.createInvite("device");   // or "contact"
 
 // On the device that joins:
 const invite = parseInvite(urlFromQrCode);
@@ -64,19 +64,23 @@ An invite works once, for 15 minutes, and the inviting device has to stay online
 Its secret is in the URL's `#fragment`, which browsers never send to servers. When pairing
 completes, both sides get a `paired` event.
 
-## Devices, friends and presence
+## Devices, contacts and presence
 
 ```js
 telix.devices();        // [{ id, name, caps?, me, online }...], this device first
-telix.friends();        // [{ webId, name, online, devices: [...] }...]
+telix.contacts();        // [{ webId, name, online, devices: [...] }...]
 telix.isOnline(id);     // true or false
 telix.nameOf(id);       // a display name for any device you know
 
-telix.addEventListener("change", () => render(telix.devices(), telix.friends()));
+telix.addEventListener("change", () => render(telix.devices(), telix.contacts()));
 ```
 
-Device lists stay in sync across all of a user's devices, and friends' device lists update
-automatically. `forgetDevice(id)` and `removeFriend(webId)` undo a pairing.
+Device lists stay in sync across all of a user's devices, and contacts' device lists update
+automatically. `forgetDevice(id)` and `removeContact(webId)` undo a pairing.
+
+Contacts were called **friends** before December 2026. The SDK still reads the old names from
+devices on older code (invite links, saved lists, pairing messages), and a node's `aiFriends`
+setting or `TELIX_AI_FRIENDS` still works, so nothing needs re-pairing.
 
 ## Send messages
 
@@ -88,17 +92,17 @@ telix.addEventListener("message", (e) => {
 });
 ```
 
-Messages only go to the user's own devices and their friends' devices. Anything from a stranger is
+Messages only go to the user's own devices and their contacts' devices. Anything from a stranger is
 dropped.
 
 ## Send files
 
 ```js
 telix.sendFile(deviceId, file);     // to one of your devices
-telix.sendFile(friendWebId, file);  // to a friend: whichever of their devices accepts first
+telix.sendFile(contactWebId, file);  // to a contact: whichever of their devices accepts first
 
 telix.addEventListener("offer", (e) => {
-  // A friend wants to send a file. Your own devices skip this and accept automatically.
+  // A contact wants to send a file. Your own devices skip this and accept automatically.
   const { xid, name, size } = e.detail;
   askUser() ? telix.transfers.accept(xid) : telix.transfers.decline(xid);
 });
@@ -112,7 +116,7 @@ recipient's devices declines everywhere.
 ## Shared clipboard
 
 ```js
-telix.sendText(deviceOrFriendId, "copied text");   // up to 64K characters
+telix.sendText(deviceOrContactId, "copied text");   // up to 64K characters
 telix.addEventListener("text", (e) => show(e.detail.text));
 ```
 
@@ -139,13 +143,13 @@ const answer = await telix.ai(home.id).chat(
 Register a handler for your own operations, and use `send` for anything simple:
 
 ```js
-telix.onOp("myapp-sync", (from, data, relation) => { /* relation.kind is "device" or "friend" */ });
+telix.onOp("myapp-sync", (from, data, relation) => { /* relation.kind is "device" or "contact" */ });
 ```
 
 ## Lower level: the mesh
 
 `client/telix.js` exports `Mesh`, which the SDK is built on: peer IDs, routing and WebRTC links
-without the idea of devices or friends. `client/tunnel.js` (Node.js) carries TCP ports between
+without the idea of devices or contacts. `client/tunnel.js` (Node.js) carries TCP ports between
 devices, which is how [Flower federated learning](../flower) runs across a user's devices.
 
 ## How the mesh keeps data private

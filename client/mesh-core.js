@@ -95,7 +95,7 @@ export class MeshCore extends EventTarget {
     return this.presence.has(id) || !!this._openLink(id);
   }
 
-  /** Ask the bridge to tell us when these peers come and go (our devices, friends). */
+  /** Ask the bridge to tell us when these peers come and go (our devices, contacts). */
   watch(ids) {
     this._watching = [...new Set(ids)].filter((x) => typeof x === "string" && x !== this.id);
     for (const id of [...this.presence]) if (!this._watching.includes(id)) this.presence.delete(id);
@@ -201,7 +201,7 @@ export class MeshCore extends EventTarget {
       this._progress("linked");
     };
     if (this.opts.readyEarly && server) {
-      // The bridge already gives presence for our devices and friends, and threads for a
+      // The bridge already gives presence for our devices and contacts, and threads for a
       // drop open on demand, so there's nothing to wait for: build the web in the background.
       this.built = build().catch(() => {});
     } else {
