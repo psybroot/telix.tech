@@ -10,39 +10,102 @@ Raspberry Pi or a home server. Join it to your devices and it can:
 It works behind a home router, with no ports to open. If it has a public address it becomes an
 anchor by itself (see [Run an anchor](run-an-anchor.md)).
 
-> A one-line installer (`telix node install`) for macOS, Windows and Linux is on its way. Until it's
-> released, run the node from this repo as below.
+The node is installed as the `telix` command. It sets itself up to start when you log in and to
+restart if it stops, keeps its key and pairing in `~/.telix`, and needs no administrator rights.
+
+> **Status:** the installer has been tested on macOS (Apple silicon). Windows and Linux builds are
+> made the same way but haven't been tried on real machines yet. The one-line install from
+> telix.tech works once the downloads are published at `dl.telix.tech`; until then, build the
+> download yourself as below. It takes about two minutes.
 
 ## What you need
 
-- macOS, Linux or a 64-bit Raspberry Pi OS
-- [Node.js](https://nodejs.org) 22 or newer (`node --version`)
-- git
+- macOS, Windows 10 or newer, or 64-bit Linux (including 64-bit Raspberry Pi OS; the 32-bit one
+  isn't supported)
+- To build the download yourself: [Node.js](https://nodejs.org) 22 or newer and git
+- Telix open in a browser where telix.tech is already one of your devices, to make the pairing link
 
-## Start it
+## Install
+
+### One line (once downloads are published)
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://telix.tech/install.sh | sh -s -- --join "<the link>"
+```
+
+Windows (PowerShell):
+
+```powershell
+& ([scriptblock]::Create((irm https://telix.tech/install.ps1))) -Join "<the link>"
+```
+
+### From your own build (works now)
 
 ```bash
 git clone https://github.com/psybroot/telix.tech.git && cd telix.tech/node
 npm install
-TELIX_URL=https://telix.tech node telix-node.mjs
+npm run build -- --targets darwin-arm64     # your platform; see "Build the downloads" below
+TELIX_DL=file://$PWD/../dist sh ../dist/install.sh --join "<the link>"
 ```
 
-It prints its ID and role, then joins the network. Press Ctrl-C to stop it.
+`TELIX_DL` tells the installer to take the download from your `dist/` folder instead of
+`dl.telix.tech`. The installer checks the file's checksum, unpacks it into `~/.telix/app`, puts
+`telix` in `~/.local/bin`, sets up the background service and pairs the node.
 
-## Make it one of your devices
+### The pairing link
 
-1. On [telix.tech](https://telix.tech), open **My devices → Add a device** and copy the link.
-2. Start the node with it:
+1. On [telix.tech](https://telix.tech), open **My devices → + Add a device** and copy the link.
+2. Run the install with it straight away. A link works **once, for 15 minutes**, and only while
+   Telix stays open in the browser tab that made it. You can close the "Add a device" box, but
+   don't close or reload the tab until the node says it's paired.
 
-   ```bash
-   TELIX_URL=https://telix.tech TELIX_NAME="Mac mini" node telix-node.mjs --join "<the link>"
-   ```
+When it's done you'll see something like:
 
-It now shows up in your devices on telix.tech. Files you drop to it are saved in `~/Telix Drops`.
-You only need `--join` once: the pairing is saved in `~/.telix`.
+```
+Installed and running: mymac, peer, 2 links, AI on (1 model: llama3.2).
+Paired with your devices (1 other).
+```
 
-To pair a second node with this one, run `node telix-node.mjs --invite` on the first. It prints a
-one-time "add a device" link.
+It now shows on your other devices under **My devices**. You only pair once: run the install
+again any time without `--join`, for example after an update, and it stays paired.
+
+The name your devices see is the computer's name (on a Mac, the Computer Name in System Settings →
+General → Sharing). Choose another with `--name`:
+
+```bash
+telix node install --name "Mac mini" --join "<the link>"
+```
+
+If `telix` isn't found, open a new terminal, or add `~/.local/bin` to your PATH (the installer
+says how).
+
+## The telix command
+
+| Command | What it does |
+|---|---|
+| `telix node install [options]` | Set this computer up as a node, or update its settings. `--join "<link>"` pairs it, `--name`, `--drop-dir <folder>`, `--ai on\|off\|auto`, `--ai-friends` |
+| `telix node status` | Whether it's running, its links, whether it's paired, AI, clock, folders |
+| `telix node logs [--lines N]` | Its recent log |
+| `telix node restart` | Restart it |
+| `telix node update [--check]` | Get the newest version and restart (once downloads are published) |
+| `telix node uninstall [--forget]` | Stop it and remove it. Its key and pairing stay unless you add `--forget` |
+| `telix node run [--join "<link>"]` | Run it in this terminal instead of in the background (Ctrl-C stops it) |
+| `telix version` | The installed version |
+
+## Where things are
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| Program | `~/.telix/app` | `~/.telix/app` | `%LOCALAPPDATA%\Telix\app` |
+| Key, pairing, settings | `~/.telix` | `~/.telix` | `%USERPROFILE%\.telix` |
+| Dropped files | `~/Telix Drops` | `~/Telix Drops` | `%USERPROFILE%\Telix Drops` |
+| Log | `~/Library/Logs/Telix/node.log` | `journalctl --user -u telix-node` | `%LOCALAPPDATA%\Telix\node.log` |
+| Background service | launch agent `tech.telix.node` | systemd user service `telix-node` | scheduled task "Telix node" |
+
+On Linux the installer turns on lingering (`loginctl enable-linger`), so the node keeps running
+after you log out and starts at boot. Run as root, it installs a system service instead.
 
 ## AI on your devices
 
@@ -52,37 +115,42 @@ Install [Ollama](https://ollama.com) and a model on the node's computer:
 ollama pull llama3.2
 ```
 
-When the node starts and finds Ollama, an **Ask AI** button appears next to it on your other
-devices. Only your own devices can use it, unless you set `TELIX_AI_FRIENDS=1`.
+The node finds Ollama by itself, and an **Ask AI** button appears next to it on your other
+devices. It offers every model Ollama has. Only your own devices can use it, unless you install
+with `--ai-friends`. Answers come from your computer; nothing goes to a cloud AI.
 
-## Start it automatically
+## An always-on Mac
 
-- **macOS:** [`node/macos/tech.telix.node.plist`](../node/macos/tech.telix.node.plist) is a launchd
-  agent that starts the node at login and restarts it if it stops. The steps are in the file.
-- **Linux and Raspberry Pi:** [`node/linux/telix-node.service`](../node/linux/telix-node.service) is
-  a systemd unit. The steps are at the top of the file.
-- **Docker:** `TELIX_URL=https://telix.tech docker compose -f node/docker-compose.yml up -d --build`
-  from the repo's top folder.
-
-For an always-on Mac, also turn on **Start up automatically after a power failure** and
-**Prevent automatic sleeping** in System Settings.
+In System Settings, turn on **Prevent automatic sleeping when the display is off** and **Start up
+automatically after a power failure** (Energy). For it to come back after a restart with nobody
+at the keyboard, also turn on **automatic login** (Users & Groups); that trades some physical
+security for uptime.
 
 ## Check on it
+
+```bash
+telix node status
+```
+
+or, for the raw status:
 
 ```bash
 curl -s 127.0.0.1:7070/health
 ```
 
-It answers with the node's ID, role, links and whether it's reachable. A 503 means it has no links
-yet.
+It answers with the node's ID, role, links, paired devices, AI and clock. A 503 means it has no
+links yet.
 
 ## Settings
 
-All settings are environment variables.
+`telix node install` saves its options in `~/.telix/config.json`, which the background service
+reads every time it starts. Edit that file and run `telix node restart` to change a setting by hand.
+Its `env` entry can hold any of the variables below, e.g. `"env": { "TELIX_EXPOSE": "8000" }`.
+Variables set in the environment win over the file.
 
 | Setting | Default | |
 |---|---|---|
-| `TELIX_URL` | (required) | the bridge, e.g. `https://telix.tech` |
+| `TELIX_URL` | `https://telix.tech` | the bridge |
 | `TELIX_NAME` | the computer's name | this device's name |
 | `TELIX_NETWORK` | `main` | network name |
 | `TELIX_ROLE` | `auto` | `auto`, `anchor` or `peer`. `auto` becomes an anchor if it has a public address |
@@ -98,21 +166,69 @@ All settings are environment variables.
 | `TELIX_EXPOSE` | none | ports your other devices may reach here, e.g. `8000,22` |
 | `TELIX_FORWARD` | none | reach ports on your other devices from here, e.g. `18000=Mac mini:8000` |
 | `TELIX_PUBLIC_URL` | `TELIX_URL` | site address used in invite links |
+| `TELIX_DL` | `https://dl.telix.tech` | where the installer and `telix node update` get downloads |
 
-## Build the installer yourself
+## One copy per key
 
-`node/build.mjs` packages the node for each platform (Node.js runtime, bundled code and the WebRTC
-library), and `install/install.sh` and `install/install.ps1` download and set it up as the `telix`
-command:
+A node's key is its identity, and the bridge keeps one connection per identity: if a second copy
+with the same key connects, the first is dropped. So:
+
+- `telix node run` refuses to start while the background service is running. Use
+  `telix node status` and `telix node logs` instead, or `telix node uninstall` first.
+- If another copy does connect (for example, `~/.telix` copied to a second computer), the node
+  logs `another copy of this node (same key) connected to the bridge; stopping this one` and exits.
+  Give each computer its own `~/.telix`.
+
+The same applies to browsers: every telix.tech tab in one browser is the same device, so only one
+tab runs Telix at a time. The others say so and offer **Use Telix here**.
+
+## Troubleshooting
+
+| You see | Likely cause | Fix |
+|---|---|---|
+| `couldn't join: That invite has expired or was already used` | The link was older than 15 minutes, already used, or the tab that made it was closed or reloaded | Make a new link, keep that tab open, run `telix node install --join "<new link>"` |
+| `Not paired yet` after installing | As above | As above |
+| `Installed, but the node isn't answering yet` | It's still starting | Wait a moment, then `telix node status`; if it still isn't running, `telix node logs` |
+| `telix: command not found` | `~/.local/bin` isn't on your PATH | Open a new terminal, or add it (the installer says how) |
+| Drops don't arrive, or a device shows "isn't reachable" | The sending browser has two Telix tabs running old code, or no threads | Close extra telix.tech tabs (or quit and reopen the browser), reload, check **threads** is above 0 |
+| `clock` not ok; Drops fail | The computer's clock is more than a minute off | Turn on automatic date and time |
+| `ai: off` | Ollama isn't running | Start Ollama, then `telix node restart` |
+| Port 7070 in use | Another program uses it | Set `TELIX_HTTP_PORT` in `config.json`'s `env`, then `telix node restart` |
+
+Still stuck? `telix node logs --lines 50` shows what it was doing.
+
+## Run it from the repo instead
+
+For development, run the node straight from a clone, without installing:
+
+```bash
+cd telix.tech/node && npm install
+TELIX_URL=https://telix.tech node telix-node.mjs --join "<the link>"
+```
+
+To pair a second node with this one, run `node telix-node.mjs --invite` on the first. It prints a
+one-time "add a device" link.
+
+Hand-written service files are in [`node/macos/`](../node/macos/tech.telix.node.plist) and
+[`node/linux/`](../node/linux/telix-node.service), though `telix node install` writes these for
+you. With Docker: `TELIX_URL=https://telix.tech docker compose -f node/docker-compose.yml up -d --build`
+from the repo's top folder.
+
+## Build the downloads
+
+`node/build.mjs` packages the node for each platform: the official Node.js runtime, the node and
+SDK bundled into one file, and that platform's WebRTC library. Each download is about 40 MB.
 
 ```bash
 cd node && npm install
-npm run build -- --targets darwin-arm64    # or leave out --targets for all platforms → ../dist/
+npm run build -- --targets darwin-arm64    # or leave out --targets for every platform
 ```
 
-Targets: `darwin-arm64`, `darwin-x64`, `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, and
-the musl builds of the two Linux targets. To install from your own build, serve `dist/` and set
-`TELIX_DL` to its address before running `dist/install.sh`.
+Targets: `darwin-arm64`, `darwin-x64`, `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`,
+`linux-x64-musl`, `linux-arm64-musl`. It writes `dist/telix-<version>-<target>.tar.gz`,
+`latest.json` (versions and checksums, read by the installers and `telix node update`),
+`SHA256SUMS`, and copies of `install.sh` and `install.ps1`. Publishing is uploading `dist/` to the
+download location.
 
 ## DNS over HTTPS
 
