@@ -206,7 +206,7 @@ export class SignalServer {
     this.#send({ type: "signal", to, data: env });
   }
 
-  /** Hear about only these peers coming and going (your devices, your friends). */
+  /** Hear about only these peers coming and going (your devices, your contacts). */
   watch(ids) {
     this.watching = [...new Set(ids)].slice(0, 500);
     this.#send({ type: "watch", ids: this.watching });

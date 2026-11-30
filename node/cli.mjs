@@ -116,7 +116,7 @@ function applyConfig(cfg) {
     TELIX_NAME: cfg.name,
     TELIX_DROP_DIR: cfg.dropDir,
     TELIX_AI: cfg.ai,
-    TELIX_AI_FRIENDS: cfg.aiFriends ? "1" : undefined,
+    TELIX_AI_CONTACTS: cfg.aiContacts || cfg.aiFriends ? "1" : undefined,   // aiFriends: the name before Dec 2026
     ...(cfg.env ?? {}),
   };
   for (const [k, v] of Object.entries(env)) {
@@ -401,8 +401,9 @@ async function cmdInstall(opts) {
   if (typeof opts.url === "string") cfg.url = opts.url;
   if (typeof opts.name === "string") cfg.name = opts.name;
   if (typeof opts["drop-dir"] === "string") cfg.dropDir = resolve(opts["drop-dir"].replace(/^~(?=$|[\\/])/, homedir()));
-  if (opts["ai-friends"]) cfg.aiFriends = true;
-  if (opts["no-ai-friends"]) delete cfg.aiFriends;
+  if (cfg.aiFriends) { cfg.aiContacts = true; delete cfg.aiFriends; }   // renamed Dec 2026
+  if (opts["ai-contacts"]) cfg.aiContacts = true;
+  if (opts["no-ai-contacts"]) delete cfg.aiContacts;
   if (typeof opts.ai === "string") cfg.ai = opts.ai;
   if (typeof opts.dl === "string") cfg.dl = opts.dl;
   cfg.name ??= defaultName();
@@ -556,7 +557,7 @@ Usage:
       --join "<link>"              pair it with your devices (My devices → + Add a device)
       --name <name>                the name your devices see (default: this computer's name)
       --drop-dir <folder>          where Drops land (default: ~/Telix Drops)
-      --ai-friends                 let friends use this device's AI too
+      --ai-contacts                let contacts use this device's AI too
       --ai on|off|auto             offer this device's Ollama AI (default auto)
   telix node uninstall [--forget]  stop and remove it (--forget also deletes its key and pairing)
   telix node status                show whether it's running, linked and paired

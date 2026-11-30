@@ -155,13 +155,13 @@ export function ollama(base = "http://127.0.0.1:11434") {
 }
 
 /**
- * Serve a local AI backend to your own devices (and optionally friends).
+ * Serve a local AI backend to your own devices (and optionally contacts).
  * @param {import("./sdk.js").Telix} telix
- * @param {{ backend: ReturnType<typeof ollama>, allowFriends?: boolean, maxConcurrent?: number, log?: Function }} o
+ * @param {{ backend: ReturnType<typeof ollama>, allowContacts?: boolean, maxConcurrent?: number, log?: Function }} o
  */
-export function serveAI(telix, { backend, allowFriends = false, maxConcurrent = 2, log = () => {} }) {
+export function serveAI(telix, { backend, allowContacts = false, maxConcurrent = 2, log = () => {} }) {
   const running = new Map(); // rid -> AbortController
-  const allowed = (rel) => rel?.kind === "device" || (allowFriends && rel?.kind === "friend");
+  const allowed = (rel) => rel?.kind === "device" || (allowContacts && rel?.kind === "contact");
   const reply = (to, body) => telix._op(to, { op: "ai-reply", ...body });
 
   telix.onOp("ai-models", async (from, op, rel) => {

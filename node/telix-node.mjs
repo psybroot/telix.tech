@@ -20,7 +20,7 @@
 //   TELIX_DROP_DIR     where files dropped to it go    (default ~/Telix Drops)
 //   TELIX_AI           auto | on | off: offer local AI  (default auto: on if Ollama answers)
 //   TELIX_OLLAMA_URL   Ollama address                  (default http://127.0.0.1:11434)
-//   TELIX_AI_FRIENDS   1 to let friends use it too     (default: your devices only)
+//   TELIX_AI_CONTACTS  1 to let contacts use it too    (default: your devices only)
 //   TELIX_DOH          DNS over HTTPS: "on" (Cloudflare 1.1.1.1), "off", or your
 //                      own endpoints, comma-separated     (default on)
 //   TELIX_DOH_STRICT   1 to never fall back to system DNS (default: fall back, with a log line)
@@ -62,7 +62,7 @@ const config = {
   dropDir: env.TELIX_DROP_DIR ?? join(homedir(), "Telix Drops"),
   ai: (env.TELIX_AI ?? "auto").toLowerCase(),
   ollamaUrl: env.TELIX_OLLAMA_URL ?? "http://127.0.0.1:11434",
-  aiFriends: env.TELIX_AI_FRIENDS === "1",
+  aiContacts: env.TELIX_AI_CONTACTS === "1" || env.TELIX_AI_FRIENDS === "1",   // TELIX_AI_FRIENDS: the name before Dec 2026
   join: (() => { const i = process.argv.indexOf("--join"); return i > 0 ? process.argv[i + 1] : null; })(),
   invites: (() => {
     const i = process.argv.indexOf("--invite");
@@ -284,7 +284,7 @@ async function main() {
   // Text from your own devices (shared clipboard) lands in the same folder.
   telix.addEventListener("text", async (e) => {
     const { name, text, kind } = e.detail;
-    if (kind !== "device") return log(`text: ${text.length} chars from friend ${name} (not saved)`);
+    if (kind !== "device") return log(`text: ${text.length} chars from contact ${name} (not saved)`);
     const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
     try {
       const path = await saveDrop(config.dropDir, `Text from ${name} ${stamp}.txt`, new Blob([text]));
@@ -301,7 +301,7 @@ async function main() {
     const backend = ollama(config.ollamaUrl);
     const models = await backend.models().catch(() => null);
     if (models || config.ai === "on") {
-      await serveAI(telix, { backend, allowFriends: config.aiFriends, log });
+      await serveAI(telix, { backend, allowContacts: config.aiContacts, log });
       ai = models ? `on (${models.length} model${models.length === 1 ? "" : "s"}: ${models.slice(0, 4).join(", ")})` : "on (Ollama not answering yet)";
     }
   }

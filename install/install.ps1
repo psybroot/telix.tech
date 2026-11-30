@@ -11,7 +11,7 @@ param(
   [string]$Join,
   [string]$Name,
   [string]$DropDir,
-  [switch]$AiFriends
+  [switch]$AiContacts
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster
@@ -58,5 +58,5 @@ $opts = @('node', 'install')
 if ($Join) { $opts += @('--join', $Join) }
 if ($Name) { $opts += @('--name', $Name) }
 if ($DropDir) { $opts += @('--drop-dir', $DropDir) }
-if ($AiFriends) { $opts += '--ai-friends' }
+if ($AiContacts) { $opts += '--ai-contacts' }
 & (Join-Path $dest 'bin\node.exe') (Join-Path $dest 'telix.mjs') @opts
