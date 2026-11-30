@@ -2,17 +2,17 @@
 //
 // Builds "your devices on one network, wherever they are" on top of the mesh:
 //   • a personal web: your own devices, paired by QR code or link, kept in sync
-//   • friends: other people's webs you've connected with
+//   • contacts: other people's webs you've connected with
 //   • presence: which of them are online right now
 //   • messaging and file streams between them, encrypted end to end
 //
 //   import { Telix } from "./sdk.js";
 //   const telix = await Telix.start({ owner: "Ada", device: "Ada's iPad" });
 //   const { url } = telix.createInvite("device");        // show as QR / link
-//   telix.addEventListener("change", render);            // devices, friends, presence
+//   telix.addEventListener("change", render);            // devices, contacts, presence
 //   telix.addEventListener("file", (e) => save(e.detail.blob, e.detail.name));
-//   telix.sendFile(deviceIdOrFriendWebId, file);
-//   telix.sendText(deviceIdOrFriendWebId, "copied text");  // shared clipboard
+//   telix.sendFile(deviceIdOrContactWebId, file);
+//   telix.sendText(deviceIdOrContactWebId, "copied text");  // shared clipboard
 //   telix.addEventListener("text", (e) => show(e.detail.text));
 //
 // No accounts: a device is its key pair, and trust comes from pairing.
@@ -48,14 +48,21 @@ function cleanDevices(list, limit = 50) {
   return out;
 }
 
-function cleanFriends(list) {
+function cleanContacts(list) {
   if (!Array.isArray(list)) return [];
   return list.slice(0, 200).flatMap((f) => {
     if (!f || typeof f.webId !== "string" || !ID_RE.test(f.webId)) return [];
     const devices = cleanDevices(f.devices);
-    return devices.length ? [{ webId: f.webId, name: cleanName(f.name, "Friend"), devices }] : [];
+    return devices.length ? [{ webId: f.webId, name: cleanName(f.name, "Contact"), devices }] : [];
   });
 }
+
+// Contacts were called "friends" before Dec 2026. Devices still on the old code send
+// "friend" and a "friends" list, so read both; and send "friends" alongside
+// "contacts" until they've all updated.
+const kindOf = (k) => (k === "friend" ? "contact" : k);
+const contactsIn = (x) => cleanContacts(x?.contacts ?? x?.friends);
+const withOldNames = (state) => ({ ...state, friends: state.contacts });
 
 // ---------- storage ----------
 
@@ -103,8 +110,8 @@ export function parseInvite(text) {
     const m = String(text).match(/#?join=([A-Za-z0-9_-]+)/);
     if (!m) return null;
     const p = JSON.parse(dec.decode(fromB64u(m[1])));
-    if (!["device", "friend"].includes(p.k) || !ID_RE.test(p.i) || typeof p.t !== "string") return null;
-    return { kind: p.k, inviter: p.i, token: p.t, name: cleanName(p.n, "Someone") };
+    if (!["device", "contact", "friend"].includes(p.k) || !ID_RE.test(p.i) || typeof p.t !== "string") return null;
+    return { kind: kindOf(p.k), wireKind: p.k, inviter: p.i, token: p.t, name: cleanName(p.n, "Someone") };
   } catch {
     return null;
   }
@@ -117,12 +124,12 @@ export class Telix extends EventTarget {
    * Join the Telix web as this device.
    * @param {object} [o]
    * @param {string} [o.url]      bridge URL (default: this site)
-   * @param {string} [o.owner]    your name, shown to friends
+   * @param {string} [o.owner]    your name, shown to contacts
    * @param {string} [o.device]   this device's name
    * @param {object} [o.store]    { get, set } persistence (default IndexedDB)
    */
   /**
-   * onLoad(telix): called once your saved devices and friends are loaded, before
+   * onLoad(telix): called once your saved devices and contacts are loaded, before
    * any network: a UI can show them straight away (as offline) while Telix connects.
    * onProgress({ stage, linked, want }): start-up stages, see Mesh "progress" events.
    */
@@ -139,6 +146,10 @@ export class Telix extends EventTarget {
     const mesh = new Mesh({ url, network, keys, ...meshOptions });
     const t = new Telix(mesh, store);
     t.state = await store.get("state").catch(() => null);
+    if (t.state && !Array.isArray(t.state.contacts)) {   // saved before Dec 2026, as "friends"
+      t.state.contacts = cleanContacts(t.state.friends);
+      delete t.state.friends;
+    }
     if (onProgress) mesh.addEventListener("progress", (e) => onProgress(e.detail));
     if (onLoad && Array.isArray(t.state?.devices)) {
       mesh.id = (await mesh.identity()).id;
@@ -165,7 +176,7 @@ export class Telix extends EventTarget {
     this.transfers = new Transfers(this);
   }
 
-  /** Extension point: handle a message type from your devices and friends.
+  /** Extension point: handle a message type from your devices and contacts.
    *  Apps and services (like AI) register their own ops here. */
   onOp(op, handler) {
     this._ops.set(op, handler);
@@ -203,25 +214,25 @@ export class Telix extends EventTarget {
       .sort((a, b) => Number(b.me) - Number(a.me) || Number(b.online) - Number(a.online));
   }
 
-  friends() {
-    return this.state.friends.map((f) => {
+  contacts() {
+    return this.state.contacts.map((f) => {
       const devices = f.devices.map((d) => ({ ...d, online: this.isOnline(d.id) }));
       return { webId: f.webId, name: f.name, devices, online: devices.some((d) => d.online) };
     });
   }
 
-  /** Who a peer is to us: { kind: "device" } | { kind: "friend", friend } | null */
+  /** Who a peer is to us: { kind: "device" } | { kind: "contact", contact } | null */
   relation(id) {
     if (this.state.devices.some((d) => d.id === id)) return { kind: "device" };
-    const friend = this.state.friends.find((f) => f.devices.some((d) => d.id === id));
-    return friend ? { kind: "friend", friend } : null;
+    const contact = this.state.contacts.find((f) => f.devices.some((d) => d.id === id));
+    return contact ? { kind: "contact", contact } : null;
   }
 
   /** A display name for any device we know, e.g. "iPad" or "Ada's Mac". */
   nameOf(id) {
     const d = this.state.devices.find((x) => x.id === id);
     if (d) return d.name;
-    for (const f of this.state.friends) {
+    for (const f of this.state.contacts) {
       const fd = f.devices.find((x) => x.id === id);
       if (fd) return fd.name.toLowerCase().startsWith(f.name.toLowerCase()) ? fd.name : `${f.name}'s ${fd.name}`;
     }
@@ -243,18 +254,19 @@ export class Telix extends EventTarget {
     await this._save(true);
   }
 
-  async removeFriend(webId) {
-    this.state.friends = this.state.friends.filter((f) => f.webId !== webId);
+  async removeContact(webId) {
+    this.state.contacts = this.state.contacts.filter((f) => f.webId !== webId);
     await this._save(true);
   }
 
   // ---------- pairing ----------
 
-  /** An invite link for a new device of yours ("device") or a friend ("friend").
+  /** An invite link for a new device of yours ("device") or a contact ("contact").
    *  The secret lives in the #fragment, which browsers never send to servers.
    *  Keep this device online until it's used; it works once, for 15 minutes. */
   createInvite(kind = "device", base = globalThis.location ? location.origin + location.pathname : "https://telix.tech/") {
-    if (!["device", "friend"].includes(kind)) throw new Error("kind must be device or friend");
+    kind = kindOf(kind);
+    if (!["device", "contact"].includes(kind)) throw new Error("kind must be device or contact");
     const token = randomToken();
     const expires = Date.now() + INVITE_TTL_MS;
     this.invites.set(token, { kind, expires });
@@ -291,22 +303,22 @@ export class Telix extends EventTarget {
       });
     });
     this._op(invite.inviter, {
-      op: "pair", token: invite.token, kind: invite.kind,
+      op: "pair", token: invite.token, kind: invite.wireKind ?? invite.kind,
       webId: this.state.webId, owner: this.state.owner,
-      devices: this.state.devices, friends: this.state.friends,
+      devices: this.state.devices, contacts: this.state.contacts, friends: this.state.contacts,
     });
     return result;
   }
 
   // ---------- messaging and files ----------
 
-  /** Send app data to one of your devices or a friend's device. */
+  /** Send app data to one of your devices or a contact's device. */
   send(to, data) {
     if (!this.relation(to)) return false;
     return this._op(to, { op: "app", data });
   }
 
-  /** Send a file to one of your devices (by device ID) or a friend (by webId:
+  /** Send a file to one of your devices (by device ID) or a contact (by webId:
    *  goes to whichever of their online devices accepts first). */
   sendFile(target, file) {
     const { ids, name } = this._targets(target);
@@ -314,7 +326,7 @@ export class Telix extends EventTarget {
     return this.transfers.send(ids, file, name);
   }
 
-  /** Shared clipboard: send a piece of text to one of your devices or a friend.
+  /** Shared clipboard: send a piece of text to one of your devices or a contact.
    *  Returns the number of devices it was sent to. */
   sendText(target, text) {
     if (typeof text !== "string" || !text.length) throw new Error("Nothing to send");
@@ -325,13 +337,13 @@ export class Telix extends EventTarget {
     return n;
   }
 
-  /** Device IDs for a device ID or a friend's webId (their online devices). */
+  /** Device IDs for a device ID or a contact's webId (their online devices). */
   _targets(target) {
     const own = this.state.devices.find((d) => d.id === target);
     if (own) return { ids: [own.id], name: own.name };
-    const friend = this.state.friends.find((f) => f.webId === target);
-    if (!friend) throw new Error("Unknown device or friend");
-    return { ids: friend.devices.filter((d) => this.isOnline(d.id)).map((d) => d.id), name: friend.name };
+    const contact = this.state.contacts.find((f) => f.webId === target);
+    if (!contact) throw new Error("Unknown device or contact");
+    return { ids: contact.devices.filter((d) => this.isOnline(d.id)).map((d) => d.id), name: contact.name };
   }
 
   /** Connect on demand: open direct threads for a transfer; idle ones close later. */
@@ -347,7 +359,7 @@ export class Telix extends EventTarget {
 
   _init({ owner, device }) {
     if (!this.state || !Array.isArray(this.state.devices)) {
-      this.state = { v: 1, updated: Date.now(), webId: randomToken(), owner: "", devices: [], friends: [] };
+      this.state = { v: 1, updated: Date.now(), webId: randomToken(), owner: "", devices: [], contacts: [] };
     }
     if (owner !== undefined) this.state.owner = cleanName(owner, this.state.owner);
     let me = this.state.devices.find((d) => d.id === this.mesh.id);
@@ -369,22 +381,22 @@ export class Telix extends EventTarget {
     if (bump) this._pushState();
   }
 
-  /** Share our state with our other devices, and our roster with friends. */
+  /** Share our state with our other devices, and our roster with contacts. */
   _pushState() {
     for (const d of this.state.devices) {
-      if (d.id !== this.mesh.id && this.isOnline(d.id)) this._op(d.id, { op: "state", state: this.state });
+      if (d.id !== this.mesh.id && this.isOnline(d.id)) this._op(d.id, { op: "state", state: withOldNames(this.state) });
     }
     const roster = { op: "roster", webId: this.state.webId, owner: this.state.owner, devices: this.state.devices };
-    for (const f of this.state.friends) {
+    for (const f of this.state.contacts) {
       for (const d of f.devices) if (this.isOnline(d.id)) this._op(d.id, roster);
     }
   }
 
-  /** Tell the bridge whose comings and goings we care about: our devices and friends'. */
+  /** Tell the bridge whose comings and goings we care about: our devices and contacts'. */
   _watch() {
     const ids = [
       ...this.state.devices.map((d) => d.id),
-      ...this.state.friends.flatMap((f) => f.devices.map((d) => d.id)),
+      ...this.state.contacts.flatMap((f) => f.devices.map((d) => d.id)),
     ].filter((id) => id !== this.mesh.id).sort();
     const key = ids.join(",");
     if (key === this._watchKey) return;
@@ -394,18 +406,18 @@ export class Telix extends EventTarget {
 
   _presence() {
     if (!this._ready) return; // events during mesh start-up; we catch up after _init
-    const contacts = [
+    const ids = [
       ...this.state.devices.map((d) => d.id),
-      ...this.state.friends.flatMap((f) => f.devices.map((d) => d.id)),
+      ...this.state.contacts.flatMap((f) => f.devices.map((d) => d.id)),
     ];
-    const now = new Set(contacts.filter((id) => id !== this.mesh.id && this.mesh.isOnline(id)));
+    const now = new Set(ids.filter((id) => id !== this.mesh.id && this.mesh.isOnline(id)));
     const fresh = [...now].filter((id) => !this._online.has(id));
     this._online = now;
     const roster = { op: "roster", webId: this.state.webId, owner: this.state.owner, devices: this.state.devices };
     for (const id of fresh) {
       const rel = this.relation(id);
-      if (rel?.kind === "device") this._op(id, { op: "state", state: this.state });
-      else if (rel?.kind === "friend") this._op(id, roster);
+      if (rel?.kind === "device") this._op(id, { op: "state", state: withOldNames(this.state) });
+      else if (rel?.kind === "contact") this._op(id, roster);
     }
     this._emit("change");
   }
@@ -429,7 +441,7 @@ export class Telix extends EventTarget {
         return;
       }
       case "state": if (rel?.kind === "device") await this._onState(data.state); return;
-      case "roster": if (rel?.kind === "friend") await this._onRoster(rel.friend, from, data); return;
+      case "roster": if (rel?.kind === "contact") await this._onRoster(rel.contact, from, data); return;
       case "app": if (rel) this._emit("message", { from, data: data.data, name: this.nameOf(from) }); return;
       case "text":
         if (rel && typeof data.text === "string" && data.text.length <= MAX_TEXT) {
@@ -446,7 +458,7 @@ export class Telix extends EventTarget {
 
   async _onPair(from, data) {
     const inv = this.invites.get(data.token);
-    if (!inv || inv.expires < Date.now() || inv.kind !== data.kind) {
+    if (!inv || inv.expires < Date.now() || inv.kind !== kindOf(data.kind)) {
       this._op(from, { op: "pair-fail", token: data.token });
       return;
     }
@@ -456,23 +468,23 @@ export class Telix extends EventTarget {
 
     if (data.kind === "device") {
       if (!this.state.devices.some((d) => d.id === from)) this.state.devices.push({ id: from, name: theirName });
-      this._mergeFriends(cleanFriends(data.friends));
+      this._mergeContacts(contactsIn(data));
       await this._save(true);
-      this._op(from, { op: "paired", token: data.token, kind: "device", state: this.state });
+      this._op(from, { op: "paired", token: data.token, kind: "device", state: withOldNames(this.state) });
       this._emit("paired", { kind: "device", name: theirName, id: from });
     } else {
       if (data.webId === this.state.webId || !theirDevices.some((d) => d.id === from)) {
         this._op(from, { op: "pair-fail", token: data.token });
         return;
       }
-      const name = cleanName(data.owner, "Friend");
-      this._mergeFriends([{ webId: data.webId, name, devices: theirDevices }]);
+      const name = cleanName(data.owner, "Contact");
+      this._mergeContacts([{ webId: data.webId, name, devices: theirDevices }]);
       await this._save(true);
       this._op(from, {
-        op: "paired", token: data.token, kind: "friend",
+        op: "paired", token: data.token, kind: "contact",
         webId: this.state.webId, owner: this.state.owner, devices: this.state.devices,
       });
-      this._emit("paired", { kind: "friend", name, webId: data.webId });
+      this._emit("paired", { kind: "contact", name, webId: data.webId });
     }
   }
 
@@ -481,21 +493,21 @@ export class Telix extends EventTarget {
     if (!w || w.inviter !== from) return;
     this.pairing.delete(data.token);
 
-    if (data.kind === "device") {
+    if (kindOf(data.kind) === "device") {
       const s = data.state ?? {};
       const devices = cleanDevices(s.devices);
       if (!ID_RE.test(s.webId ?? "") || !devices.some((d) => d.id === from)) {
         return w.reject(new Error("Pairing failed."));
       }
       const me = this.state.devices.find((d) => d.id === this.mesh.id);
-      const mine = this.state.friends;
+      const mine = this.state.contacts;
       this.state = {
         v: Math.max(Number(s.v) || 0, this.state.v) + 1, updated: Date.now(),
         webId: s.webId, owner: cleanName(s.owner, this.state.owner),
         devices: [...devices.filter((d) => d.id !== this.mesh.id), me],
-        friends: cleanFriends(s.friends),
+        contacts: contactsIn(s),
       };
-      this._mergeFriends(mine);
+      this._mergeContacts(mine);
       await this._save(false);
       this._pushState();
       const name = devices.find((d) => d.id === from)?.name ?? "your device";
@@ -506,20 +518,20 @@ export class Telix extends EventTarget {
       if (!ID_RE.test(data.webId ?? "") || !devices.some((d) => d.id === from)) {
         return w.reject(new Error("Pairing failed."));
       }
-      const name = cleanName(data.owner, "Friend");
-      this._mergeFriends([{ webId: data.webId, name, devices }]);
+      const name = cleanName(data.owner, "Contact");
+      this._mergeContacts([{ webId: data.webId, name, devices }]);
       await this._save(true);
-      w.resolve({ kind: "friend", name });
-      this._emit("paired", { kind: "friend", name, webId: data.webId });
+      w.resolve({ kind: "contact", name });
+      this._emit("paired", { kind: "contact", name, webId: data.webId });
     }
   }
 
-  _mergeFriends(list) {
+  _mergeContacts(list) {
     for (const f of list) {
       if (f.webId === this.state.webId) continue;
-      const i = this.state.friends.findIndex((x) => x.webId === f.webId);
-      if (i < 0) this.state.friends.push(f);
-      else this.state.friends[i] = f;
+      const i = this.state.contacts.findIndex((x) => x.webId === f.webId);
+      if (i < 0) this.state.contacts.push(f);
+      else this.state.contacts[i] = f;
     }
   }
 
@@ -532,26 +544,26 @@ export class Telix extends EventTarget {
     if (!devices.some((d) => d.id === this.mesh.id)) {
       // Another of our devices removed this one: start a fresh personal web.
       const me = this.state.devices.find((d) => d.id === this.mesh.id);
-      this.state = { v: 1, updated: Date.now(), webId: randomToken(), owner: this.state.owner, devices: [me], friends: [] };
+      this.state = { v: 1, updated: Date.now(), webId: randomToken(), owner: this.state.owner, devices: [me], contacts: [] };
       await this._save(false);
       this._emit("removed");
       return;
     }
     this.state = {
       v, updated: Number(incoming.updated) || Date.now(), webId: incoming.webId,
-      owner: cleanName(incoming.owner, this.state.owner), devices, friends: cleanFriends(incoming.friends),
+      owner: cleanName(incoming.owner, this.state.owner), devices, contacts: contactsIn(incoming),
     };
     await this._save(false);
   }
 
-  async _onRoster(friend, from, data) {
-    if (data.webId !== friend.webId) return;
+  async _onRoster(contact, from, data) {
+    if (data.webId !== contact.webId) return;
     const devices = cleanDevices(data.devices);
     if (!devices.some((d) => d.id === from)) return;
-    const name = cleanName(data.owner, friend.name);
-    if (name === friend.name && JSON.stringify(devices) === JSON.stringify(friend.devices)) return;
-    friend.name = name;
-    friend.devices = devices;
+    const name = cleanName(data.owner, contact.name);
+    if (name === contact.name && JSON.stringify(devices) === JSON.stringify(contact.devices)) return;
+    contact.name = name;
+    contact.devices = devices;
     await this._save(true);
   }
 }
