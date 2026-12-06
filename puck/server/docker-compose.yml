@@ -1,0 +1,26 @@
+# Telix Puck voice server. Run from /opt/telix-puck after setup.sh:  docker compose up -d
+#
+# Both containers use the host's network, so the voice server reaches Ollama and Kokoro on
+# 127.0.0.1 and nginx (on the host) reaches it on 127.0.0.1:8000 and :8003.
+
+services:
+  voice:
+    image: ghcr.io/xinnan-tech/xiaozhi-esp32-server:server_latest
+    container_name: telix-puck-voice
+    restart: unless-stopped
+    network_mode: host
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./data:/opt/xiaozhi-esp32-server/data
+      - ./models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17:/opt/xiaozhi-esp32-server/models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17:ro
+    depends_on:
+      - tts
+
+  tts:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
+    container_name: telix-puck-tts
+    restart: unless-stopped
+    network_mode: host
