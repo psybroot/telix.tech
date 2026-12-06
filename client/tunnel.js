@@ -189,7 +189,7 @@ export function forwardPort(telix, { localPort, device, remotePort, host = "127.
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(localPort, host, () => {
-      log?.(`tunnel: localhost:${localPort} → ${device}:${remotePort}`);
+      log?.(`tunnel: ${host === "127.0.0.1" ? "localhost" : host}:${localPort} → ${device}:${remotePort}`);
       resolve(server);
     });
   });
