@@ -8,6 +8,9 @@
 //   telix node restart             restart the background service
 //   telix node logs                show the node's recent log lines
 //   telix node run [--join LINK]   run the node in this terminal (what the service runs)
+//   telix node nearby              Telix nodes on this network (Bonjour)
+//   telix node pair <name>         ask a nearby node to add this one to its devices
+//   telix node pair --accept CODE  accept such a request here, with the code the other one shows
 //   telix version | help
 //
 // Works the same from an installed copy (~/.telix/app) and from a git checkout
@@ -398,6 +401,7 @@ async function cmdRun(opts) {
   const argv = [];
   if (join) argv.push("--join", join);
   if (opts.invite) argv.push("--invite", ...(opts.invite === true ? [] : [String(opts.invite)]));
+  process.env.TELIX_VERSION ??= APP_INFO?.version ?? VERSION;
   process.argv = [process.argv[0], SCRIPT, ...argv];
   await import("./telix-node.mjs");   // starts the node; it runs until stopped
 }
@@ -497,6 +501,81 @@ async function cmdStatus() {
   if (!h) process.exitCode = 1;
 }
 
+/** Ask the running node something on its status port, with this user's control token. */
+async function control(method, path, body) {
+  const port = Number(process.env.TELIX_HTTP_PORT ?? (await loadConfig()).env?.TELIX_HTTP_PORT ?? 7070);
+  const token = (await readFile(join(DATA_DIR, "control-token"), "utf8").catch(() => "")).trim();
+  if (!token || !(await health())) fail("the node isn't running here; start it with  telix node install");
+  let r;
+  try {
+    r = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000),
+    });
+  } catch (err) {
+    fail(`couldn't reach the node: ${err.message}`);
+  }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 404 && !j.error) fail("this node has Bonjour off (TELIX_BONJOUR=off) or runs an older telix without it; update it with  telix node update");
+  if (!r.ok) fail(j.error ?? `HTTP ${r.status}`);
+  return j;
+}
+
+async function cmdNearby() {
+  const { nearby, lan, port } = await control("GET", "/nearby");
+  if (!lan) say(`Note: this node couldn't open its LAN port ${port}, so it can't pair or signal over the local network.`);
+  if (!nearby.length) {
+    say("No other Telix nodes found on this network yet.");
+    say("They need Telix 0.3.0 or later with Bonjour on, and UDP 5353 (mDNS) and TCP 7071 allowed through any firewall.");
+    return;
+  }
+  const w = Math.max(4, ...nearby.map((p) => p.name.length));
+  say(`${"NAME".padEnd(w)}  ID      ADDRESS          ROLE    VERSION  `);
+  for (const p of nearby.sort((a, b) => a.name.localeCompare(b.name))) {
+    const tag = p.mine ? (p.linked ? "your device · direct thread" : "your device") : "not paired";
+    say(`${p.name.padEnd(w)}  ${p.id.slice(0, 6)}  ${p.address.padEnd(15)}  ${p.role.padEnd(6)}  ${(p.version || "?").padEnd(7)}  ${tag}`);
+  }
+}
+
+async function cmdPair(opts) {
+  if (opts.accept !== undefined) {
+    if (opts.accept === true) fail("give the 6-digit code the other device shows: telix node pair --accept 123456");
+    const r = await control("POST", "/pair/accept", { code: String(opts.accept) });
+    say(`Accepted: "${r.name}" is joining your devices. It says "Paired" when done.`);
+    return;
+  }
+  const to = opts._.slice(2).join(" ");
+  if (!to || opts.pending) {
+    const { pending } = await control("GET", "/pair/pending");
+    if (!pending.length) {
+      say("No pairing requests waiting here.");
+      say("To pair: on the new device run  telix node pair <this node's name>  (see telix node nearby),");
+      say("then here run  telix node pair --accept <the code it shows>.");
+      return;
+    }
+    say("Waiting to be accepted (run  telix node pair --accept <code shown on that device>):");
+    for (const p of pending) say(`  ${p.name} (${p.id.slice(0, 6)}), ${p.secAgo} s ago`);
+    return;
+  }
+  const r = await control("POST", "/pair", { to });
+  say(`Asked ${r.to} to add this device to its devices.`);
+  say("");
+  say(`  Code: ${r.code.slice(0, 3)} ${r.code.slice(3)}`);
+  say("");
+  say(`On ${r.to}, run:  telix node pair --accept ${r.code}`);
+  say("Only accept there if this is your device. Waiting up to 2 minutes…");
+  let last = "";
+  for (;;) {
+    await sleep(2_000);
+    const s = await control("GET", "/pair/outgoing");
+    if (s.status !== last && s.status === "joining") say("Accepted; pairing over the mesh…");
+    last = s.status;
+    if (s.status === "paired") { say(`Paired: this device is now one of your devices, with ${s.name}.`); return; }
+    if (s.status === "failed") fail(s.error ?? "pairing failed");
+    if (s.status === "none") fail("the node restarted; try again");
+  }
+}
+
 async function cmdRestart() {
   backend().restart();
   say("Restarted.");
@@ -571,6 +650,10 @@ Usage:
   telix node restart               restart it
   telix node logs [--lines N]      show its recent log
   telix node run [--join "<link>"] run it in this terminal instead (Ctrl+C stops it)
+  telix node nearby                Telix nodes on this network (Bonjour)
+  telix node pair <name>           ask a nearby node to add this one to its devices
+  telix node pair --accept <code>  on that node: accept, with the code this one shows
+  telix node pair --pending        requests waiting here
   telix version`);
 }
 
@@ -580,7 +663,7 @@ const opts = parseArgs(process.argv.slice(2));
 const [group, cmd] = opts._;
 const commands = {
   run: cmdRun, install: cmdInstall, uninstall: cmdUninstall, status: cmdStatus,
-  update: cmdUpdate, restart: cmdRestart, logs: cmdLogs,
+  update: cmdUpdate, restart: cmdRestart, logs: cmdLogs, nearby: cmdNearby, pair: cmdPair,
 };
 
 if (group === "version" || opts.version) {
