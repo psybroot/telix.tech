@@ -263,13 +263,15 @@ export class Telix extends EventTarget {
 
   /** An invite link for a new device of yours ("device") or a contact ("contact").
    *  The secret lives in the #fragment, which browsers never send to servers.
-   *  Keep this device online until it's used; it works once, for 15 minutes. */
-  createInvite(kind = "device", base = globalThis.location ? location.origin + location.pathname : "https://telix.tech/") {
+   *  Keep this device online until it's used; it works once, for 15 minutes.
+   *  onlyFrom: a node ID; the invite then works only for that device (nearby pairing,
+   *  where the token travels over the local network). */
+  createInvite(kind = "device", base = globalThis.location ? location.origin + location.pathname : "https://telix.tech/", { onlyFrom = null } = {}) {
     kind = kindOf(kind);
     if (!["device", "contact"].includes(kind)) throw new Error("kind must be device or contact");
     const token = randomToken();
     const expires = Date.now() + INVITE_TTL_MS;
-    this.invites.set(token, { kind, expires });
+    this.invites.set(token, onlyFrom ? { kind, expires, onlyFrom } : { kind, expires });
     const payload = { k: kind, i: this.mesh.id, t: token, n: this.state.owner || this.me.name };
     return { kind, token, expires, url: `${base}#join=${b64u(enc.encode(JSON.stringify(payload)))}` };
   }
@@ -458,7 +460,7 @@ export class Telix extends EventTarget {
 
   async _onPair(from, data) {
     const inv = this.invites.get(data.token);
-    if (!inv || inv.expires < Date.now() || inv.kind !== kindOf(data.kind)) {
+    if (!inv || inv.expires < Date.now() || inv.kind !== kindOf(data.kind) || (inv.onlyFrom && inv.onlyFrom !== from)) {
       this._op(from, { op: "pair-fail", token: data.token });
       return;
     }

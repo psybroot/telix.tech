@@ -1,6 +1,6 @@
 {
   "name": "telix-node",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Telix native node: an always-on member of the Telix mesh",
@@ -16,10 +16,12 @@
     "node": ">=22"
   },
   "dependencies": {
+    "multicast-dns": "^7.2.5",
     "node-datachannel": "^0.33.6",
     "undici": "^6.29.1"
   },
   "devDependencies": {
-    "deno": "2.9.6"
+    "deno": "2.9.6",
+    "ws": "^8.23.2"
   }
 }
