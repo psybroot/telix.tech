@@ -27,7 +27,9 @@
 //   TELIX_EXPOSE       ports your other devices may reach here, e.g. "8000,22"
 //   TELIX_PUBLIC_URL   site address used in invite links (default: TELIX_URL)
 //   TELIX_FORWARD      reach ports on your other devices from here, e.g.
-//                      "18000=Mac mini:8000" (localhost:18000 → Mac mini's 8000)
+//                      "18000=Mac mini:8000" (localhost:18000 → Mac mini's 8000).
+//                      Put an address first to listen on more than localhost:
+//                      "0.0.0.0:8443=Mac mini:8443" (see docs/run-a-node.md, Tunnels)
 //   TELIX_BONJOUR      on | off: find and be found by nodes on this network (default on)
 //   TELIX_LAN_PORT     TCP port for nearby pairing and LAN signalling (default 7071)
 //
@@ -57,6 +59,20 @@ import { installDoH, resolveIceServers, DEFAULT_ENDPOINTS } from "./doh.mjs";
 import { startBonjour } from "./bonjour.mjs";
 
 const env = process.env;
+
+/** TELIX_FORWARD: "[address:]localPort=device:remotePort", comma-separated. The address
+ *  defaults to 127.0.0.1; "0.0.0.0" or "::" lets other machines connect too. */
+function parseForwards(value) {
+  return (value ?? "").split(",").map((r) => r.trim()).filter(Boolean).map((r) => {
+    const m = r.match(/^(?:(\[[0-9a-fA-F:.]+\]|[^=\[\]]+):)?(\d+)=(.+):(\d+)$/);
+    const localPort = Number(m?.[2]), remotePort = Number(m?.[4]);
+    if (!m || !(localPort > 0 && localPort < 65536) || !(remotePort > 0 && remotePort < 65536)) {
+      throw new Error(`TELIX_FORWARD entry "${r}" should look like 18000=Mac mini:8000 or 0.0.0.0:8443=Mac mini:8443`);
+    }
+    const host = m[1] ? m[1].replace(/^\[|\]$/g, "") : "127.0.0.1";
+    return { host, localPort, device: m[3].trim(), remotePort };
+  });
+}
 const config = {
   url: env.TELIX_URL,
   network: env.TELIX_NETWORK ?? "main",
@@ -83,11 +99,7 @@ const config = {
   bonjour: (env.TELIX_BONJOUR ?? "on").toLowerCase() !== "off",
   lanPort: Number(env.TELIX_LAN_PORT ?? 7071),
   version: env.TELIX_VERSION ?? "dev",
-  forward: (env.TELIX_FORWARD ?? "").split(",").map((r) => r.trim()).filter(Boolean).map((r) => {
-    const m = r.match(/^(\d+)=(.+):(\d+)$/);
-    if (!m) throw new Error(`TELIX_FORWARD entry "${r}" should look like 18000=Mac mini:8000`);
-    return { localPort: Number(m[1]), device: m[2], remotePort: Number(m[3]) };
-  }),
+  forward: parseForwards(env.TELIX_FORWARD),
 };
 
 /** JSON file store for the SDK's state (the key stays in node-key.json). */
