@@ -1,0 +1,93 @@
+# Telix Puck voice server: settings for xiaozhi-esp32-server
+# (https://github.com/xinnan-tech/xiaozhi-esp32-server, MIT).
+#
+# setup.sh copies this to data/.config.yaml and fills in the @@…@@ values. Anything not set
+# here comes from the server's own config.yaml. Everything runs on this machine: speech
+# recognition (Sherpa-ONNX SenseVoice), the language model (Ollama) and speech (Kokoro).
+
+server:
+  ip: 0.0.0.0
+  port: 8000
+  http_port: 8003
+  # What the server tells the Puck to connect to (handed out by the OTA check-in).
+  websocket: wss://@@PUCK_DOMAIN@@:@@PUCK_PORT@@/@@PUCK_SECRET@@/xiaozhi/v1/
+  vision_explain: https://@@PUCK_DOMAIN@@:@@PUCK_PORT@@/@@PUCK_SECRET@@/mcp/vision/explain
+  timezone_offset: @@TZ_OFFSET@@
+  auth_key: "@@AUTH_KEY@@"
+  auth:
+    # The server's own tokens are handed to anyone who reaches the OTA address, so the real
+    # gate is the secret path in front of it (nginx answers nothing else). See ../README.md.
+    enabled: true
+    allowed_devices: []
+
+log:
+  log_level: INFO
+
+close_connection_no_voice_time: 120
+enable_greeting: true
+
+exit_commands:
+  - "goodbye"
+  - "stop listening"
+
+# Device tools (MCP) can also be offered to an outside MCP client; the Telix gateway uses this.
+mcp_endpoint: "@@MCP_ENDPOINT@@"
+
+prompt: |
+  You are the Telix Puck, a small round voice assistant. You run entirely on the user's own
+  computer at home, reached over Telix, their private peer-to-peer network. Nothing they say
+  goes to a cloud AI service.
+  Answer in English, briefly and warmly: one to three short sentences, because your answers
+  are spoken aloud and shown on a small round screen. No lists, markdown or emoji.
+  If you don't know something, say so plainly.
+
+system_error_response: "Sorry, the home computer isn't answering right now. Try again in a moment."
+
+end_prompt:
+  enable: false
+
+selected_module:
+  VAD: SileroVAD
+  ASR: SherpaASR
+  LLM: OllamaLLM
+  TTS: KokoroTTS
+  Memory: nomem
+  Intent: function_call
+
+Intent:
+  function_call:
+    type: function_call
+    functions: []
+
+ASR:
+  SherpaASR:
+    type: sherpa_onnx_local
+    model_dir: models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
+    output_dir: tmp/
+    model_type: sense_voice
+
+LLM:
+  OllamaLLM:
+    type: ollama
+    model_name: @@OLLAMA_MODEL@@
+    base_url: http://127.0.0.1:11434
+    api_key: ollama
+
+TTS:
+  KokoroTTS:
+    # Kokoro (Apache-2.0) in its own container, see docker-compose.yml.
+    type: custom
+    method: POST
+    url: "http://127.0.0.1:8880/v1/audio/speech"
+    params:
+      model: "kokoro"
+      input: "{prompt_text}"
+      voice: "af_heart"
+      lang_code: "a"
+      response_format: "wav"
+      return_download_link: false
+      speed: 1
+      stream: false
+    headers: {}
+    format: wav
+    output_dir: tmp/

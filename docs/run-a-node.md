@@ -188,6 +188,46 @@ curl -s 127.0.0.1:7070/health
 It answers with the node's ID, role, links, paired devices, AI and clock. A 503 means it has no
 links yet.
 
+## Tunnels
+
+A node can let your other devices reach ports on it, and reach ports on them, through encrypted
+tunnels over the mesh. Only your own devices can open a tunnel, and only to ports that are shared.
+
+On the computer running the service (here, a home server called `home-node`):
+
+```json
+"env": { "TELIX_EXPOSE": "8000" }
+```
+
+On another of your devices:
+
+```json
+"env": { "TELIX_FORWARD": "18000=home-node:8000" }
+```
+
+`localhost:18000` on that device now reaches port 8000 on `home-node`, wherever both are.
+
+### Reaching a home service from the internet
+
+Put an address in front of the local port to listen on more than `localhost`. On an anchor (a node
+with a public address) that is one of your devices, this gives a service at home a public address
+without opening any ports on your router:
+
+```json
+"env": { "TELIX_FORWARD": "0.0.0.0:8443=home-node:8443" }
+```
+
+Anyone who can reach that port can now reach the service, so:
+
+- **Encrypt at home, not on the anchor.** Run TLS (HTTPS or WSS) on the home machine itself, with
+  its own certificate. The anchor then carries bytes it can't read; the mesh adds its own
+  encryption on top.
+- Give the service its own authentication; the tunnel doesn't check who connects.
+- Open the port on the anchor's firewall, e.g. `ufw allow 8443/tcp`. Ports below 1024 need the
+  node to run as root.
+
+The [Telix Puck](../puck/README.md) uses this to reach its voice server at home from anywhere.
+
 ## Settings
 
 `telix node install` saves its options in `~/.telix/config.json`, which the background service
@@ -211,7 +251,7 @@ Variables set in the environment win over the file.
 | `TELIX_DOH` | `on` | DNS over HTTPS: `on` (Cloudflare 1.1.1.1), `off`, or your own endpoints, comma-separated |
 | `TELIX_DOH_STRICT` | off | `1` never falls back to the system's DNS |
 | `TELIX_EXPOSE` | none | ports your other devices may reach here, e.g. `8000,22` |
-| `TELIX_FORWARD` | none | reach ports on your other devices from here, e.g. `18000=Mac mini:8000` |
+| `TELIX_FORWARD` | none | reach ports on your other devices from here, e.g. `18000=Mac mini:8000`, or `0.0.0.0:8443=Mac mini:8443` to listen on all addresses (see [Tunnels](#tunnels)) |
 | `TELIX_PUBLIC_URL` | `TELIX_URL` | site address used in invite links |
 | `TELIX_DL` | `https://dl.telix.tech` | where the installer and `telix node update` get downloads |
 | `TELIX_BONJOUR` | `on` | find and be found by nodes on the same network (see above) |

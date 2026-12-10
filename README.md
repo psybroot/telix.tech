@@ -14,6 +14,7 @@ This repository holds the open-source parts of Telix:
 | [`client/`](client) | The Telix SDK and mesh for browsers and Node.js: pairing, devices, contacts, presence, encrypted messages and file streams, AI on your own devices, tunnels |
 | [`node/`](node) | The native node and the `telix` command (`telix node install`, `status`, `logs`, `update`…): an always-on member of the mesh for Macs, Windows PCs, Linux boxes, Raspberry Pis and cloud servers, plus `build.mjs`, which compiles it into one program per platform with Deno, and `anchor.sh` to set up an anchor |
 | [`install/`](install) | The installers for the native node (`install.sh` for macOS and Linux, `install.ps1` for Windows) |
+| [`puck/`](puck) | The Telix Puck: a round voice assistant whose voice server runs at home, reached through a Telix tunnel |
 | [`flower/`](flower) | An example of federated learning ([Flower](https://flower.ai)) running across your devices through Telix tunnels |
 | [`tests/sim.mjs`](tests/sim.mjs) | An in-memory simulation of the mesh with hundreds of peers |
 
