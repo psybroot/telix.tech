@@ -247,10 +247,10 @@ Wants=network-online.target
 
 [Service]
 ExecStart=${argv.map(q).join(" ")}
-WorkingDirectory=${q(cwd)}
+WorkingDirectory=${cwd}
 Restart=always
 RestartSec=5
-Environment=TELIX_DATA_DIR=${q(DATA_DIR)}
+Environment=${q(`TELIX_DATA_DIR=${DATA_DIR}`)}
 
 [Install]
 WantedBy=${this.user ? "default.target" : "multi-user.target"}
@@ -262,7 +262,9 @@ WantedBy=${this.user ? "default.target" : "multi-user.target"}
     this.sc("restart", UNIT);
     if (this.user) {
       // Keep it running after you log out, and start it at boot without a login.
-      const l = run("loginctl", ["enable-linger", process.env.USER ?? ""]);
+      // Already on (e.g. turned on by an admin): nothing to do.
+      const on = run("loginctl", ["show-user", process.env.USER ?? "", "-p", "Linger", "--value"]);
+      const l = on.ok && String(on.out ?? "").trim() === "yes" ? on : run("loginctl", ["enable-linger", process.env.USER ?? ""]);
       if (!l.ok) say(`note: couldn't turn on lingering (${l.err || "loginctl failed"}); the node runs only while you're logged in.\n      Fix with: sudo loginctl enable-linger ${process.env.USER}`);
     }
   },
@@ -357,7 +359,31 @@ if (-not (($p -split ';') -contains $bin)) {
     return `couldn't link ${link} (${err.message}); run ${shim} directly.`;
   }
   const onPath = (process.env.PATH ?? "").split(":").includes(linkDir);
-  return onPath ? null : `add ${linkDir} to your PATH to use "telix" (e.g. echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile).`;
+  return onPath ? null : await addToPath(linkDir);
+}
+
+/** Put ~/.local/bin on the PATH of future login shells, in the file the user's shell reads. */
+async function addToPath(dir) {
+  const home = homedir();
+  const shell = (process.env.SHELL ?? "").split("/").pop();
+  const first = (...names) => names.map((n) => join(home, n)).find((f) => existsSync(f));
+  // zsh (the macOS default) reads ~/.zprofile at login. bash reads the first of
+  // ~/.bash_profile, ~/.bash_login, ~/.profile, so never create a new ~/.bash_profile
+  // (that would stop it reading ~/.profile). Anything else: ~/.profile.
+  const file = shell === "zsh" ? join(home, ".zprofile")
+    : shell === "bash" ? first(".bash_profile", ".bash_login", ".profile") ?? join(home, ".profile")
+    : join(home, ".profile");
+  const shown = file.replace(home, "~");
+  const d = dir.replace(home, "~");
+  try {
+    const text = existsSync(file) ? await readFile(file, "utf8") : "";
+    // Debian and Ubuntu's ~/.profile already adds ~/.local/bin when it exists.
+    if (/\.local\/bin/.test(text)) return `"telix" is in ${d}, which ${shown} puts on your PATH: open a new terminal (or log in again) to use it.`;
+    await writeFile(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${text ? "\n" : ""}# Added by "telix node install"\nexport PATH="$HOME/.local/bin:$PATH"\n`);
+    return `${d} was added to your PATH in ${shown}; open a new terminal to use "telix".`;
+  } catch (err) {
+    return `add ${d} to your PATH to use "telix" (couldn't update ${shown}: ${err.message}).`;
+  }
 }
 
 /** Keep the running version and the one before it; remove older ones. */
@@ -490,7 +516,13 @@ async function cmdStatus() {
   say(`service:  ${st.installed ? (st.running ? "running" : "installed, not running") : "not installed"} (${st.detail})`);
   if (h) {
     say(`node:     ${h.name} · ${h.role}${h.reachable ? " (public)" : ""} · ${h.links} link${h.links === 1 ? "" : "s"} · up ${Math.round(h.uptimeSec / 60)} min`);
-    say(`devices:  ${h.devices > 1 ? `paired with ${h.devices - 1} other${h.devices === 2 ? "" : "s"}` : "not paired yet (telix node install --join \"<link>\")"}`);
+    // Names come from the pairing state on disk (the same list your other devices show).
+    const state = readJson(join(DATA_DIR, "state.json"));
+    const others = (state?.devices ?? []).filter((d) => d.id !== h.peerId && d.name !== h.name).map((d) => d.name);
+    const names = others.length ? `: ${others.join(", ")}` : "";
+    say(`devices:  ${h.devices > 1 ? `paired with ${h.devices - 1} other${h.devices === 2 ? "" : "s"}${names}` : "not paired yet (telix node install --join \"<link>\")"}`);
+    const contacts = (state?.contacts ?? state?.friends ?? []).map((c) => c.name);
+    if (contacts.length) say(`contacts: ${contacts.join(", ")}`);
     say(`ai:       ${h.ai}`);
     say(`clock:    ${h.clock?.ok ? "ok" : "OFF, turn on automatic time"}`);
   } else {
