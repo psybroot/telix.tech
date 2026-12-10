@@ -38,7 +38,8 @@ flowchart LR
 | SDK | `client/sdk.js` and friends | Your devices, contacts, presence, pairing, messages, file streams (`streams.js`), shared clipboard, AI on your devices (`ai.js`), tunnels (`tunnel.js`). |
 | Browser app | telix.tech (private repo, `public/`) | Telix Drop. One tab per browser runs Telix (a Web Lock), because tabs share one key. |
 | Native node | `node/telix-node.mjs`, `node/cli.mjs` | An always-on member of your devices: drop folder, Ollama AI, DNS over HTTPS, status on `127.0.0.1:7070/health`. Becomes an anchor if it has a public address, else a peer. |
-| `telix` command | `node/cli.mjs`, compiled with Deno | `telix node install`, `status`, `logs`, `update`, `uninstall`. Installs per user, no admin rights. |
+| Bonjour | `node/bonjour.mjs` | Native nodes advertise `_telix._tcp` on the local network, pair with a 6-digit code (`telix node pair`), and send connection offers to nearby nodes over the LAN (TCP 7071) instead of the bridge. ADR 0014. |
+| `telix` command | `node/cli.mjs`, compiled with Deno | `telix node install`, `status`, `logs`, `update`, `uninstall`, `nearby`, `pair`. Installs per user, no admin rights. |
 | Installers | `install/install.sh`, `install/install.ps1`, served at `telix.tech/install.sh` and `/install.ps1` | Download the right build from `dl.telix.tech`, check its SHA-256, unpack, hand over to `telix node install`. |
 | Anchor setup | `node/anchor.sh` | Hardens a Debian/Ubuntu server and runs the node in Docker as an anchor. |
 | Builds | `node/build.mjs` | `deno compile` per platform: one executable with the node, SDK and node-datachannel. |
@@ -47,8 +48,9 @@ flowchart LR
 
 1. Both devices are paired: each lists the other in its signed device list.
 2. The sender's bridge connection says whether the target is online (presence for watched IDs only).
-3. If there's no direct link yet, the sender sends a signed connection offer, through the mesh or
-   the bridge. WebRTC connects them directly; TURN is used only when both sides are behind strict NATs.
+3. If there's no direct link yet, the sender sends a signed connection offer: straight over the
+   LAN if both are native nodes on the same network (Bonjour), otherwise through the mesh or the
+   bridge. WebRTC connects them directly; TURN is used only when both sides are behind strict NATs.
 4. The file goes as end-to-end encrypted chunks. Your own devices accept automatically; contacts
    accept or decline; strangers are ignored.
 
