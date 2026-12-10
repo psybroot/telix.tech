@@ -148,7 +148,10 @@ for (const t of targets) {
       JSON.stringify({ version: VERSION, target: t, deno: DENO_VERSION, nodeDatachannel: NDC_VERSION }, null, 2) + "\n");
 
     const tarball = `${name}.tar.gz`;
-    execFileSync("tar", ["-czf", join(OUT, tarball), "-C", join(work, "out"), name]);
+    // macOS's tar adds Apple metadata (xattrs) that Linux's tar warns about; leave it out.
+    const noApple = process.platform === "darwin" ? ["--no-xattrs", "--no-mac-metadata"] : [];
+    execFileSync("tar", ["-czf", join(OUT, tarball), ...noApple, "-C", join(work, "out"), name],
+      { env: { ...process.env, COPYFILE_DISABLE: "1" } });
     const buf = await readFile(join(OUT, tarball));
     manifest.targets[t] = { file: tarball, sha256: sha256(buf), size: buf.length };
     log(`  ${tarball}  ${(buf.length / 1048576).toFixed(1)} MB`);
