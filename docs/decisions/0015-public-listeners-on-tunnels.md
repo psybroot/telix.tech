@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-06
 ---
 
-# 0014. Tunnels can listen publicly; TLS ends at home
+# 0015. Tunnels can listen publicly; TLS ends at home
 
 ## Context and problem
 
