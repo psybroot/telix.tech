@@ -59,7 +59,8 @@ const lockVersion = (name) => {
   return v;
 };
 // What the node needs at run time, besides its own code (see package.json "dependencies").
-const RUNTIME_PACKAGES = ["node-datachannel", "detect-libc", "undici"].map((n) => [n, lockVersion(n)]);
+const RUNTIME_PACKAGES = ["node-datachannel", "detect-libc", "undici",
+  "multicast-dns", "dns-packet", "@leichtgewicht/ip-codec", "thunky"].map((n) => [n, lockVersion(n)]);
 const NDC_VERSION = lockVersion("node-datachannel");
 
 const log = (...a) => console.log(...a);
@@ -122,7 +123,7 @@ for (const t of targets) {
     const src = join(work, "src", t);
     await mkdir(join(src, "node"), { recursive: true });
     await cp(join(ROOT, "client"), join(src, "client"), { recursive: true });
-    for (const f of ["cli.mjs", "telix-node.mjs", "doh.mjs", "package.json"]) {
+    for (const f of ["cli.mjs", "telix-node.mjs", "doh.mjs", "bonjour.mjs", "package.json"]) {
       await copyFile(join(HERE, f), join(src, "node", f));
     }
     const nm = join(src, "node", "node_modules");
@@ -147,7 +148,10 @@ for (const t of targets) {
       JSON.stringify({ version: VERSION, target: t, deno: DENO_VERSION, nodeDatachannel: NDC_VERSION }, null, 2) + "\n");
 
     const tarball = `${name}.tar.gz`;
-    execFileSync("tar", ["-czf", join(OUT, tarball), "-C", join(work, "out"), name]);
+    // macOS's tar adds Apple metadata (xattrs) that Linux's tar warns about; leave it out.
+    const noApple = process.platform === "darwin" ? ["--no-xattrs", "--no-mac-metadata"] : [];
+    execFileSync("tar", ["-czf", join(OUT, tarball), ...noApple, "-C", join(work, "out"), name],
+      { env: { ...process.env, COPYFILE_DISABLE: "1" } });
     const buf = await readFile(join(OUT, tarball));
     manifest.targets[t] = { file: tarball, sha256: sha256(buf), size: buf.length };
     log(`  ${tarball}  ${(buf.length / 1048576).toFixed(1)} MB`);

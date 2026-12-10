@@ -30,6 +30,13 @@
 //                      "18000=Mac mini:8000" (localhost:18000 → Mac mini's 8000).
 //                      Put an address first to listen on more than localhost:
 //                      "0.0.0.0:8443=Mac mini:8443" (see docs/run-a-node.md, Tunnels)
+//   TELIX_BONJOUR      on | off: find and be found by nodes on this network (default on)
+//   TELIX_LAN_PORT     TCP port for nearby pairing and LAN signalling (default 7071)
+//
+// On the local network (Bonjour, see bonjour.mjs):
+//   telix node nearby             Telix nodes on this network
+//   telix node pair <name>        ask a nearby node to add this one to its devices
+//   telix node pair --accept CODE on that node: accept, with the code this one shows
 //
 // Pair another native node (or any device) with this one:
 //   node telix-node.mjs --invite      prints a one-time "add a device" link
@@ -40,6 +47,7 @@
 
 import { RTCPeerConnection } from "node-datachannel/polyfill";
 import { mkdir, readFile, writeFile, chmod } from "node:fs/promises";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { homedir, hostname } from "node:os";
 import { join, basename, extname } from "node:path";
@@ -48,6 +56,7 @@ import { serveAI, ollama } from "../client/ai.js";
 import { exposePorts, forwardPort } from "../client/tunnel.js";
 import { describeClockOffset } from "../client/telix.js";
 import { installDoH, resolveIceServers, DEFAULT_ENDPOINTS } from "./doh.mjs";
+import { startBonjour } from "./bonjour.mjs";
 
 const env = process.env;
 
@@ -87,6 +96,9 @@ const config = {
     return Number.isInteger(n) && n > 0 ? Math.min(n, 20) : 1;
   })(),
   expose: (env.TELIX_EXPOSE ?? "").split(",").map((p) => Number(p.trim())).filter((p) => p > 0 && p < 65536),
+  bonjour: (env.TELIX_BONJOUR ?? "on").toLowerCase() !== "off",
+  lanPort: Number(env.TELIX_LAN_PORT ?? 7071),
+  version: env.TELIX_VERSION ?? "dev",
   forward: parseForwards(env.TELIX_FORWARD),
 };
 
@@ -348,13 +360,45 @@ async function main() {
   }
   if (config.invites) log(`invite${config.invites === 1 ? "" : "s"} work once, for 15 minutes, while this node runs`);
 
+  // Bonjour: nearby nodes, pairing without a link, direct LAN threads to your devices.
+  let lan = null;
+  if (config.bonjour) {
+    try {
+      lan = await startBonjour({
+        telix, name: telix.me.name, version: config.version, role, network: config.network,
+        port: config.lanPort, log,
+      });
+      if (lan.lanUp) log(`bonjour: advertising _telix._tcp on this network · LAN port ${config.lanPort}`);
+    } catch (err) {
+      log(`bonjour: off (${err.message})`);
+    }
+  }
+  // Local commands (telix node nearby / pair) prove they run as this user with a token
+  // that only this user can read.
+  const controlToken = randomBytes(24).toString("hex");
+  const tokenFile = join(config.dataDir, "control-token");
+  await writeFile(tokenFile, controlToken + "\n", { mode: 0o600 });
+  await chmod(tokenFile, 0o600).catch(() => {});
+  const authorised = (req) => {
+    if (req.headers.origin) return false;   // never from a web page
+    const got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer /, ""));
+    const want = Buffer.from(controlToken);
+    return got.length === want.length && timingSafeEqual(got, want);
+  };
+
   const mine = telix.devices().length - 1;
   log(mine ? `part of ${telix.state.owner ? `${telix.state.owner}'s` : "your"} devices (${mine} other${mine === 1 ? "" : "s"})` : "not paired with any devices yet (use --join)");
 
   let server;
   if (config.httpPort) {
-    server = createServer((req, res) => {
-      if (req.url !== "/health") { res.writeHead(404).end(); return; }
+    server = createServer(async (req, res) => {
+      const path = new URL(req.url, "http://local").pathname;
+      if (path !== "/health") {
+        if (!lan || !authorised(req) || !(await lan.control(req, res, path))) {
+          if (!res.headersSent) res.writeHead(404).end();
+        }
+        return;
+      }
       const links = mesh.neighbours().length;
       res.writeHead(links > 0 ? 200 : 503, { "content-type": "application/json" });
       res.end(JSON.stringify({
@@ -365,6 +409,8 @@ async function main() {
         links,
         tableSize: mesh.table.size,
         linksViaMesh: mesh.stats.linksViaMesh,
+        linksViaLan: mesh.stats.linksViaLan,
+        bonjour: lan ? { lan: lan.lanUp, port: config.lanPort, nearby: lan.nearby().length } : null,
         linksViaServer: mesh.stats.linksViaServer,
         name: telix.me.name,
         devices: telix.devices().length,
@@ -380,6 +426,7 @@ async function main() {
   const shutdown = (sig) => {
     log(`${sig}: leaving the mesh`);
     server?.close();
+    lan?.stop();
     mesh.stop();
     setTimeout(() => process.exit(0), 500);
   };

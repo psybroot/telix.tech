@@ -8,6 +8,9 @@
 //   telix node restart             restart the background service
 //   telix node logs                show the node's recent log lines
 //   telix node run [--join LINK]   run the node in this terminal (what the service runs)
+//   telix node nearby              Telix nodes on this network (Bonjour)
+//   telix node pair <name>         ask a nearby node to add this one to its devices
+//   telix node pair --accept CODE  accept such a request here, with the code the other one shows
 //   telix version | help
 //
 // Works the same from an installed copy (~/.telix/app) and from a git checkout
@@ -244,10 +247,10 @@ Wants=network-online.target
 
 [Service]
 ExecStart=${argv.map(q).join(" ")}
-WorkingDirectory=${q(cwd)}
+WorkingDirectory=${cwd}
 Restart=always
 RestartSec=5
-Environment=TELIX_DATA_DIR=${q(DATA_DIR)}
+Environment=${q(`TELIX_DATA_DIR=${DATA_DIR}`)}
 
 [Install]
 WantedBy=${this.user ? "default.target" : "multi-user.target"}
@@ -259,7 +262,9 @@ WantedBy=${this.user ? "default.target" : "multi-user.target"}
     this.sc("restart", UNIT);
     if (this.user) {
       // Keep it running after you log out, and start it at boot without a login.
-      const l = run("loginctl", ["enable-linger", process.env.USER ?? ""]);
+      // Already on (e.g. turned on by an admin): nothing to do.
+      const on = run("loginctl", ["show-user", process.env.USER ?? "", "-p", "Linger", "--value"]);
+      const l = on.ok && String(on.out ?? "").trim() === "yes" ? on : run("loginctl", ["enable-linger", process.env.USER ?? ""]);
       if (!l.ok) say(`note: couldn't turn on lingering (${l.err || "loginctl failed"}); the node runs only while you're logged in.\n      Fix with: sudo loginctl enable-linger ${process.env.USER}`);
     }
   },
@@ -354,7 +359,31 @@ if (-not (($p -split ';') -contains $bin)) {
     return `couldn't link ${link} (${err.message}); run ${shim} directly.`;
   }
   const onPath = (process.env.PATH ?? "").split(":").includes(linkDir);
-  return onPath ? null : `add ${linkDir} to your PATH to use "telix" (e.g. echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile).`;
+  return onPath ? null : await addToPath(linkDir);
+}
+
+/** Put ~/.local/bin on the PATH of future login shells, in the file the user's shell reads. */
+async function addToPath(dir) {
+  const home = homedir();
+  const shell = (process.env.SHELL ?? "").split("/").pop();
+  const first = (...names) => names.map((n) => join(home, n)).find((f) => existsSync(f));
+  // zsh (the macOS default) reads ~/.zprofile at login. bash reads the first of
+  // ~/.bash_profile, ~/.bash_login, ~/.profile, so never create a new ~/.bash_profile
+  // (that would stop it reading ~/.profile). Anything else: ~/.profile.
+  const file = shell === "zsh" ? join(home, ".zprofile")
+    : shell === "bash" ? first(".bash_profile", ".bash_login", ".profile") ?? join(home, ".profile")
+    : join(home, ".profile");
+  const shown = file.replace(home, "~");
+  const d = dir.replace(home, "~");
+  try {
+    const text = existsSync(file) ? await readFile(file, "utf8") : "";
+    // Debian and Ubuntu's ~/.profile already adds ~/.local/bin when it exists.
+    if (/\.local\/bin/.test(text)) return `"telix" is in ${d}, which ${shown} puts on your PATH: open a new terminal (or log in again) to use it.`;
+    await writeFile(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${text ? "\n" : ""}# Added by "telix node install"\nexport PATH="$HOME/.local/bin:$PATH"\n`);
+    return `${d} was added to your PATH in ${shown}; open a new terminal to use "telix".`;
+  } catch (err) {
+    return `add ${d} to your PATH to use "telix" (couldn't update ${shown}: ${err.message}).`;
+  }
 }
 
 /** Keep the running version and the one before it; remove older ones. */
@@ -398,6 +427,7 @@ async function cmdRun(opts) {
   const argv = [];
   if (join) argv.push("--join", join);
   if (opts.invite) argv.push("--invite", ...(opts.invite === true ? [] : [String(opts.invite)]));
+  process.env.TELIX_VERSION ??= APP_INFO?.version ?? VERSION;
   process.argv = [process.argv[0], SCRIPT, ...argv];
   await import("./telix-node.mjs");   // starts the node; it runs until stopped
 }
@@ -486,7 +516,13 @@ async function cmdStatus() {
   say(`service:  ${st.installed ? (st.running ? "running" : "installed, not running") : "not installed"} (${st.detail})`);
   if (h) {
     say(`node:     ${h.name} · ${h.role}${h.reachable ? " (public)" : ""} · ${h.links} link${h.links === 1 ? "" : "s"} · up ${Math.round(h.uptimeSec / 60)} min`);
-    say(`devices:  ${h.devices > 1 ? `paired with ${h.devices - 1} other${h.devices === 2 ? "" : "s"}` : "not paired yet (telix node install --join \"<link>\")"}`);
+    // Names come from the pairing state on disk (the same list your other devices show).
+    const state = readJson(join(DATA_DIR, "state.json"));
+    const others = (state?.devices ?? []).filter((d) => d.id !== h.peerId && d.name !== h.name).map((d) => d.name);
+    const names = others.length ? `: ${others.join(", ")}` : "";
+    say(`devices:  ${h.devices > 1 ? `paired with ${h.devices - 1} other${h.devices === 2 ? "" : "s"}${names}` : "not paired yet (telix node install --join \"<link>\")"}`);
+    const contacts = (state?.contacts ?? state?.friends ?? []).map((c) => c.name);
+    if (contacts.length) say(`contacts: ${contacts.join(", ")}`);
     say(`ai:       ${h.ai}`);
     say(`clock:    ${h.clock?.ok ? "ok" : "OFF, turn on automatic time"}`);
   } else {
@@ -495,6 +531,81 @@ async function cmdStatus() {
   say(`drops:    ${cfg.dropDir ?? join(homedir(), "Telix Drops")}`);
   say(`log:      ${b.logs() ?? `journalctl ${linux.user ? "--user " : ""}-u ${UNIT}`}`);
   if (!h) process.exitCode = 1;
+}
+
+/** Ask the running node something on its status port, with this user's control token. */
+async function control(method, path, body) {
+  const port = Number(process.env.TELIX_HTTP_PORT ?? (await loadConfig()).env?.TELIX_HTTP_PORT ?? 7070);
+  const token = (await readFile(join(DATA_DIR, "control-token"), "utf8").catch(() => "")).trim();
+  if (!token || !(await health())) fail("the node isn't running here; start it with  telix node install");
+  let r;
+  try {
+    r = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000),
+    });
+  } catch (err) {
+    fail(`couldn't reach the node: ${err.message}`);
+  }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 404 && !j.error) fail("this node has Bonjour off (TELIX_BONJOUR=off) or runs an older telix without it; update it with  telix node update");
+  if (!r.ok) fail(j.error ?? `HTTP ${r.status}`);
+  return j;
+}
+
+async function cmdNearby() {
+  const { nearby, lan, port } = await control("GET", "/nearby");
+  if (!lan) say(`Note: this node couldn't open its LAN port ${port}, so it can't pair or signal over the local network.`);
+  if (!nearby.length) {
+    say("No other Telix nodes found on this network yet.");
+    say("They need Telix 0.3.0 or later with Bonjour on, and UDP 5353 (mDNS) and TCP 7071 allowed through any firewall.");
+    return;
+  }
+  const w = Math.max(4, ...nearby.map((p) => p.name.length));
+  say(`${"NAME".padEnd(w)}  ID      ADDRESS          ROLE    VERSION  `);
+  for (const p of nearby.sort((a, b) => a.name.localeCompare(b.name))) {
+    const tag = p.mine ? (p.linked ? "your device · direct thread" : "your device") : "not paired";
+    say(`${p.name.padEnd(w)}  ${p.id.slice(0, 6)}  ${p.address.padEnd(15)}  ${p.role.padEnd(6)}  ${(p.version || "?").padEnd(7)}  ${tag}`);
+  }
+}
+
+async function cmdPair(opts) {
+  if (opts.accept !== undefined) {
+    if (opts.accept === true) fail("give the 6-digit code the other device shows: telix node pair --accept 123456");
+    const r = await control("POST", "/pair/accept", { code: String(opts.accept) });
+    say(`Accepted: "${r.name}" is joining your devices. It says "Paired" when done.`);
+    return;
+  }
+  const to = opts._.slice(2).join(" ");
+  if (!to || opts.pending) {
+    const { pending } = await control("GET", "/pair/pending");
+    if (!pending.length) {
+      say("No pairing requests waiting here.");
+      say("To pair: on the new device run  telix node pair <this node's name>  (see telix node nearby),");
+      say("then here run  telix node pair --accept <the code it shows>.");
+      return;
+    }
+    say("Waiting to be accepted (run  telix node pair --accept <code shown on that device>):");
+    for (const p of pending) say(`  ${p.name} (${p.id.slice(0, 6)}), ${p.secAgo} s ago`);
+    return;
+  }
+  const r = await control("POST", "/pair", { to });
+  say(`Asked ${r.to} to add this device to its devices.`);
+  say("");
+  say(`  Code: ${r.code.slice(0, 3)} ${r.code.slice(3)}`);
+  say("");
+  say(`On ${r.to}, run:  telix node pair --accept ${r.code}`);
+  say("Only accept there if this is your device. Waiting up to 2 minutes…");
+  let last = "";
+  for (;;) {
+    await sleep(2_000);
+    const s = await control("GET", "/pair/outgoing");
+    if (s.status !== last && s.status === "joining") say("Accepted; pairing over the mesh…");
+    last = s.status;
+    if (s.status === "paired") { say(`Paired: this device is now one of your devices, with ${s.name}.`); return; }
+    if (s.status === "failed") fail(s.error ?? "pairing failed");
+    if (s.status === "none") fail("the node restarted; try again");
+  }
 }
 
 async function cmdRestart() {
@@ -571,6 +682,10 @@ Usage:
   telix node restart               restart it
   telix node logs [--lines N]      show its recent log
   telix node run [--join "<link>"] run it in this terminal instead (Ctrl+C stops it)
+  telix node nearby                Telix nodes on this network (Bonjour)
+  telix node pair <name>           ask a nearby node to add this one to its devices
+  telix node pair --accept <code>  on that node: accept, with the code this one shows
+  telix node pair --pending        requests waiting here
   telix version`);
 }
 
@@ -580,7 +695,7 @@ const opts = parseArgs(process.argv.slice(2));
 const [group, cmd] = opts._;
 const commands = {
   run: cmdRun, install: cmdInstall, uninstall: cmdUninstall, status: cmdStatus,
-  update: cmdUpdate, restart: cmdRestart, logs: cmdLogs,
+  update: cmdUpdate, restart: cmdRestart, logs: cmdLogs, nearby: cmdNearby, pair: cmdPair,
 };
 
 if (group === "version" || opts.version) {
