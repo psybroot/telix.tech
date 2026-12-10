@@ -27,6 +27,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node tests/sim.mjs 200"
+    "test": "node tests/sim.mjs 200",
+    "test:bonjour": "node tests/bonjour.mjs"
   }
 }

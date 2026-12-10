@@ -95,7 +95,50 @@ says how).
 | `telix node update [--check]` | Get the newest version and restart (once downloads are published) |
 | `telix node uninstall [--forget]` | Stop it and remove it. Its key and pairing stay unless you add `--forget` |
 | `telix node run [--join "<link>"]` | Run it in this terminal instead of in the background (Ctrl-C stops it) |
+| `telix node nearby` | Telix nodes on this network, found with Bonjour, and which are your devices |
+| `telix node pair <name>` | Ask a nearby node to add this one to its devices (no link needed) |
+| `telix node pair --accept <code>` | On that node: accept, typing the code the asking device shows |
+| `telix node pair --pending` | Requests waiting to be accepted here |
 | `telix version` | The installed version |
+
+## On the same network (Bonjour)
+
+Nodes find each other on the local network with Bonjour (mDNS), the way Macs find printers.
+Each node advertises itself as `_telix._tcp` with its name, node ID, version and role, so on a Mac
+`dns-sd -B _telix._tcp` lists them too. Browsers can't use Bonjour, so this is for nodes only.
+
+**Pair without a link.** On the device that isn't paired yet:
+
+```
+telix node nearby
+telix node pair mymac
+```
+
+It shows a 6-digit code. On the node that's already one of your devices (here, over SSH), type
+that code:
+
+```
+telix node pair --accept 482913
+```
+
+The code is worked out from both devices' keys and a random number from each, so another device
+asking at the same time gets a different code. Accepting releases a one-time invite that only the
+device that asked can use, and the pairing then runs over the mesh, encrypted end to end, exactly
+as with a link. The asking device joins the other's devices, so run `pair` on the new one.
+
+**Direct over the LAN.** When two of your devices are on the same network, each keeps a direct
+thread to the other, set up over the LAN instead of through the bridge. Drops and AI between them
+stay on your network. `telix node nearby` shows `direct thread` for these, and
+`curl -s 127.0.0.1:7070/health` counts them as `linksViaLan`.
+
+**Firewalls.** Bonjour needs UDP 5353 (mDNS) in and out, and the node listens on TCP 7071 for
+pairing requests and LAN signalling. On a Debian node with ufw:
+`sudo ufw allow 5353/udp && sudo ufw allow 7071/tcp`. On a Mac, allow `telix` when macOS asks.
+
+| Setting | Default | |
+|---|---|---|
+| `TELIX_BONJOUR` | `on` | `off` stops advertising, browsing, nearby pairing and LAN signalling |
+| `TELIX_LAN_PORT` | `7071` | TCP port for nearby pairing and LAN signalling |
 
 ## Where things are
 
@@ -170,6 +213,8 @@ Variables set in the environment win over the file.
 | `TELIX_FORWARD` | none | reach ports on your other devices from here, e.g. `18000=Mac mini:8000` |
 | `TELIX_PUBLIC_URL` | `TELIX_URL` | site address used in invite links |
 | `TELIX_DL` | `https://dl.telix.tech` | where the installer and `telix node update` get downloads |
+| `TELIX_BONJOUR` | `on` | find and be found by nodes on the same network (see above) |
+| `TELIX_LAN_PORT` | `7071` | TCP port for nearby pairing and LAN signalling |
 
 ## One copy per key
 
@@ -198,6 +243,9 @@ tab runs Telix at a time. The others say so and offer **Use Telix here**.
 | `clock` not ok; Drops fail | The computer's clock is more than a minute off | Turn on automatic date and time |
 | `ai: off` | Ollama isn't running | Start Ollama, then `telix node restart` |
 | Port 7070 in use | Another program uses it | Set `TELIX_HTTP_PORT` in `config.json`'s `env`, then `telix node restart` |
+| `telix node nearby` finds nothing | A firewall blocks mDNS, the other node runs an older telix, or the two are on different networks (guest Wi-Fi, VLANs) | Allow UDP 5353 and TCP 7071; update both; put them on the same network |
+| `lan: can't listen on 0.0.0.0:7071` | Another program uses port 7071 | Set `TELIX_LAN_PORT` in `config.json`'s `env` |
+| `no pairing request with that code` | The code was mistyped, or more than 2 minutes passed | Run `telix node pair <name>` again on the new device and type its new code |
 
 Still stuck? `telix node logs --lines 50` shows what it was doing.
 
