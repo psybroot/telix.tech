@@ -68,7 +68,11 @@ export class MeshCore extends EventTarget {
     this.id = null;
     this.links = new Map(); // peerId -> entry
     this.rpcs = new Map();  // rid -> resolve
-    this.stats = { linksViaServer: 0, linksViaMesh: 0, relayed: 0, rejected: 0 };
+    this.stats = { linksViaServer: 0, linksViaMesh: 0, linksViaLan: 0, relayed: 0, rejected: 0 };
+    // Native nodes with Bonjour set this: localSignal(peerId, signedSignal) sends a
+    // WebRTC offer/answer straight to a peer on the same network and returns true,
+    // or returns false (not nearby) so it goes through the mesh or bridge as usual.
+    this.localSignal = null;
     this.stopped = false;
     this.cardWaiters = new Map(); // peerId -> [resolve]
     this.outbox = new Map();      // message id -> { to, data } (one retry on a stale key)
@@ -158,6 +162,15 @@ export class MeshCore extends EventTarget {
     const existing = this.links.get(id);
     if (existing) return existing.ready;
     return this._newEntry(id, { initiator: true, path, useServer, timeoutMs }).ready;
+  }
+
+  /** A signed signal that arrived over the local network (see localSignal). It's checked
+   *  against the sender's key exactly like one routed through the mesh.
+   *  onVerified() runs once the signature checks out, before the signal is acted on
+   *  (so the sender's LAN address can be trusted for the reply). */
+  receiveLocalSignal(from, body, onVerified = null) {
+    if (this.stopped || typeof from !== "string" || body?.kind !== "signal") return;
+    this._onSignedSignal({ from, body }, null, onVerified, true).catch(() => {});
   }
 
   stop() {
@@ -493,12 +506,13 @@ export class MeshCore extends EventTarget {
     return { kind: "signal", env, ts, spki: this.e2e.spki, sig };
   }
 
-  async _onSignedSignal(msg, replyPath) {
+  async _onSignedSignal(msg, replyPath, onVerified = null, viaLan = false) {
     const { from, body } = msg;
     if (typeof body.ts !== "number" || Math.abs(Date.now() - body.ts) > MAX_AGE_MS) return;
     const text = JSON.stringify(["telix-signal", from, this.id, body.ts, body.env]);
     if (!(await this.e2e.verify(from, body.spki, text, body.sig))) { this.stats.rejected++; return; }
-    this._onSignal(from, body.env, { viaServer: false, replyPath });
+    onVerified?.();
+    this._onSignal(from, body.env, { viaServer: false, replyPath, viaLan });
   }
 
   _findRpc(path, target) {
@@ -581,6 +595,7 @@ export class MeshCore extends EventTarget {
     if (!entry.useServer) {
       const body = await this._signedSignal(entry.id, env);
       if (entry.dead || this.stopped) return;
+      if (this.localSignal?.(entry.id, body)) { entry.viaLan = true; return; }
       if (this._route(entry.id, body, entry.path)) return;
       if (!this.server) return;
       entry.useServer = entry.triedServer = true;
@@ -588,7 +603,7 @@ export class MeshCore extends EventTarget {
     this.server?.signal(entry.id, env); // the bridge authenticates both ends itself
   }
 
-  _onSignal(from, env, { viaServer, replyPath }) {
+  _onSignal(from, env, { viaServer, replyPath, viaLan = false }) {
     if (this.stopped || from === this.id || !env) return;
     let entry = this.links.get(from);
 
@@ -606,8 +621,11 @@ export class MeshCore extends EventTarget {
         entry = null;
       }
       if (entry && entry.initiator) {
-        // Both sides dialled at once: lower ID keeps its offer.
-        if (this.id < from) return;
+        // Both sides dialled at once. An offer over the local network beats one that
+        // isn't (it works even when the internet doesn't); otherwise lower ID keeps its offer.
+        // Both sides apply the same rule, so exactly one offer survives.
+        const mineLan = !!entry.viaLan;
+        if (mineLan !== viaLan ? mineLan : this.id < from) return;
         const mine = entry;
         this._discard(mine);
         entry = this._accept(from, viaServer, replyPath);
@@ -644,6 +662,7 @@ export class MeshCore extends EventTarget {
     entry.lastUsed = Date.now();
     entry.extra = !this.table.add(entry.id);
     if (entry.useServer) this.stats.linksViaServer++;
+    else if (entry.viaLan) this.stats.linksViaLan++;
     else this.stats.linksViaMesh++;
     this._sendLink(entry, { t: "hello", role: this.role });
     this.dispatchEvent(new CustomEvent("peer", { detail: { peerId: entry.id } }));
