@@ -81,8 +81,9 @@ General → Sharing). Choose another with `--name`:
 telix node install --name "Mac mini" --join "<the link>"
 ```
 
-If `telix` isn't found, open a new terminal, or add `~/.local/bin` to your PATH (the installer
-says how).
+The installer puts `~/.local/bin` on your PATH if it isn't there yet (in `~/.zprofile` for zsh, the
+macOS default, or your bash or `~/.profile` login file). If `telix` isn't found, open a new terminal
+or log in again.
 
 ## The telix command
 
@@ -192,7 +193,7 @@ tab runs Telix at a time. The others say so and offer **Use Telix here**.
 | `couldn't join: That invite has expired or was already used` | The link was older than 15 minutes, already used, or the tab that made it was closed or reloaded | Make a new link, keep that tab open, run `telix node install --join "<new link>"` |
 | `Not paired yet` after installing | As above | As above |
 | `Installed, but the node isn't answering yet` | It's still starting | Wait a moment, then `telix node status`; if it still isn't running, `telix node logs` |
-| `telix: command not found` | `~/.local/bin` isn't on your PATH | Open a new terminal, or add it (the installer says how) |
+| `telix: command not found` | This terminal started before the install | Open a new terminal, or run `~/.local/bin/telix` |
 | `Alpine and other musl-based Linux systems aren't supported yet` | The downloads are built for glibc | Use a glibc-based distribution, or run the node from the repo (below) |
 | Drops don't arrive, or a device shows "isn't reachable" | The sending browser has two Telix tabs running old code, or no threads | Close extra telix.tech tabs (or quit and reopen the browser), reload, check **threads** is above 0 |
 | `clock` not ok; Drops fail | The computer's clock is more than a minute off | Turn on automatic date and time |
