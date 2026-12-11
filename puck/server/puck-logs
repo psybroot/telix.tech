@@ -173,6 +173,7 @@ def compile_messages():
 
 PATTERNS = compile_messages()
 HAN = re.compile(r"[\u4e00-\u9fff]")
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # 261211 16:04:37[0.9.8_SiShOlKonocaCh][core.connection]-INFO-message
 PREFIX = re.compile(r"^(?:\S+\s+\|\s+)?\d{6} (\d\d:\d\d:\d\d)\[[^\]]*\]\[([^\]]*)\]-([A-Z]+)-(.*)$", re.S)
 
@@ -196,7 +197,7 @@ def translate(msg):
 
 
 def line_out(line):
-    line = line.rstrip("\n")
+    line = ANSI.sub("", line.rstrip("\n"))
     m = PREFIX.match(line)
     if not m:
         text = translate(line.split("| ", 1)[-1] if " | " in line else line)
