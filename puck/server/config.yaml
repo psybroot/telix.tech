@@ -24,6 +24,8 @@ log:
   log_level: INFO
 
 close_connection_no_voice_time: 120
+# Seconds to wait for Kokoro per sentence; it is slow on older CPUs (default 15).
+tts_timeout: 60
 enable_greeting: true
 
 exit_commands:
@@ -37,8 +39,9 @@ prompt: |
   You are the Telix Puck, a small round voice assistant. You run entirely on the user's own
   computer at home, reached over Telix, their private peer-to-peer network. Nothing they say
   goes to a cloud AI service.
-  Answer in English, briefly and warmly: one to three short sentences, because your answers
-  are spoken aloud and shown on a small round screen. No lists, markdown or emoji.
+  Answer in English, briefly and warmly, in one or two short sentences: your answers are
+  spoken aloud and shown on a small round screen. Never use lists, headings, asterisks,
+  markdown or emoji; if there is more to say, offer to go on.
   If you don't know something, say so plainly.
 
 system_error_response: "Sorry, the home computer isn't answering right now. Try again in a moment."
@@ -74,7 +77,8 @@ ASR:
 LLM:
   OllamaLLM:
     type: ollama
-    model_name: @@OLLAMA_MODEL@@
+    # setup.sh makes telix-puck from OLLAMA_MODEL with answers capped (PUCK_MAX_TOKENS).
+    model_name: telix-puck
     base_url: http://127.0.0.1:11434
     api_key: ollama
 

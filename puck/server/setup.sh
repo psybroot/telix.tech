@@ -62,6 +62,13 @@ if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
     echo "Ollama is running but $OLLAMA_MODEL isn't pulled; pulling it now"
     command -v ollama >/dev/null && ollama pull "$OLLAMA_MODEL" || echo "warning: run: ollama pull $OLLAMA_MODEL"
   fi
+  # The Puck's own copy of the model, capped at about three spoken sentences: long answers
+  # took longer to speak than the voice server waits for.
+  if command -v ollama >/dev/null; then
+    printf 'FROM %s\nPARAMETER num_predict %s\n' "$OLLAMA_MODEL" "${PUCK_MAX_TOKENS:-80}" > /tmp/puck.Modelfile
+    ollama create telix-puck -f /tmp/puck.Modelfile >/dev/null && echo "made telix-puck (from $OLLAMA_MODEL, answers capped)"
+    rm -f /tmp/puck.Modelfile
+  fi
 else
   echo "warning: Ollama isn't answering on 127.0.0.1:11434; the Puck will hear you but can't answer until it does"
 fi
