@@ -24,6 +24,10 @@ log:
   log_level: INFO
 
 close_connection_no_voice_time: 120
+# Our own short prompt template (setup.sh copies puck-prompt.txt into data/). The server's
+# default template is long, tells the model to answer in Chinese unless a TTS language is
+# set, and looks up the Puck's location and weather online for every new connection.
+prompt_template: data/puck-prompt.txt
 # Seconds to wait for Kokoro per sentence; it is slow on older CPUs (default 15).
 tts_timeout: 60
 enable_greeting: true
@@ -86,6 +90,8 @@ TTS:
   KokoroTTS:
     # Kokoro (Apache-2.0) in its own container, see docker-compose.yml.
     type: custom
+    # The server tells the model to reply in this language (it defaults to Chinese).
+    language: English
     method: POST
     url: "http://127.0.0.1:8880/v1/audio/speech"
     params:

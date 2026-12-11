@@ -1,0 +1,3 @@
+{{base_prompt}}
+
+Today is {{today_weekday}}, {{today_date}}. The time now is {{current_time}}.

@@ -77,6 +77,7 @@ say "files in $PUCK_DIR"
 mkdir -p "$PUCK_DIR/data" "$PUCK_DIR/models"
 cp "$HERE/docker-compose.yml" "$PUCK_DIR/docker-compose.yml"
 install -m 755 "$HERE/puck-logs" /usr/local/bin/puck-logs
+cp "$HERE/puck-prompt.txt" "$PUCK_DIR/data/puck-prompt.txt"
 if [ ! -f "$PUCK_DIR/models/$SHERPA/model.int8.onnx" ]; then
   echo "downloading the speech-recognition model (about 160 MB)…"
   curl -fsSL "$SHERPA_URL" | tar -xj -C "$PUCK_DIR/models" "$SHERPA/model.int8.onnx" "$SHERPA/tokens.txt"

@@ -93,6 +93,10 @@ and it starts in setup mode again:
 `heard: …`, `asked the AI: …`, `speaking: …`. `puck-logs --since 10m`, `puck-logs --raw`.
 How long each answer took is in Ollama's log: `journalctl -u ollama | grep chat/completions`.
 
+The server's own prompt template is long, defaults to answering in Chinese (an English voice then
+reads each character as "Chinese letter"), and looks up the Puck's location and weather online.
+`puck-prompt.txt` replaces it: our prompt plus the date and time, nothing fetched.
+
 On an older CPU keep the 1B model and `Intent: nointent` (the defaults). With tools switched on
 (`function_call`) every question carries the tool descriptions, and on a 2011 i5 that made each
 answer take minutes.
