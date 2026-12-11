@@ -26,6 +26,8 @@ This repository holds the open-source parts of Telix:
   address, set up in one command.
 - **[Run a node](docs/run-a-node.md)**: run Telix on a computer at home, as one of your devices,
   with `telix node install`.
+- **[Use your devices from Claude](docs/mcp.md)**: let Claude Desktop or Claude Code on that
+  computer use your devices (MCP), off until you turn it on, with every call recorded.
 - **[Architecture](docs/architecture.md)**: the parts of Telix and how they fit together.
 - **[Decision log](docs/decisions/README.md)**: why Telix is built the way it is, one record per
   decision.

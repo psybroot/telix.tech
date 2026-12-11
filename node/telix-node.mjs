@@ -33,6 +33,9 @@
 //   TELIX_BONJOUR      on | off: find and be found by nodes on this network (default on)
 //   TELIX_LAN_PORT     TCP port for nearby pairing and LAN signalling (default 7071)
 //
+// MCP (AI apps on this computer using your devices): off until ~/.telix/mcp-policy.json
+// turns it on ("telix node mcp on"). Served at http://127.0.0.1:<TELIX_HTTP_PORT>/mcp.
+//
 // On the local network (Bonjour, see bonjour.mjs):
 //   telix node nearby             Telix nodes on this network
 //   telix node pair <name>        ask a nearby node to add this one to its devices
@@ -57,6 +60,7 @@ import { exposePorts, forwardPort } from "../client/tunnel.js";
 import { describeClockOffset } from "../client/telix.js";
 import { installDoH, resolveIceServers, DEFAULT_ENDPOINTS } from "./doh.mjs";
 import { startBonjour } from "./bonjour.mjs";
+import { createMcp } from "./mcp.mjs";
 
 const env = process.env;
 
@@ -389,36 +393,53 @@ async function main() {
   const mine = telix.devices().length - 1;
   log(mine ? `part of ${telix.state.owner ? `${telix.state.owner}'s` : "your"} devices (${mine} other${mine === 1 ? "" : "s"})` : "not paired with any devices yet (use --join)");
 
+  const healthInfo = () => {
+    const links = mesh.neighbours().length;
+    return {
+      peerId: mesh.peerId,
+      network: config.network,
+      role,
+      reachable: reach.reachable,
+      links,
+      tableSize: mesh.table.size,
+      linksViaMesh: mesh.stats.linksViaMesh,
+      linksViaLan: mesh.stats.linksViaLan,
+      bonjour: lan ? { lan: lan.lanUp, port: config.lanPort, nearby: lan.nearby().length } : null,
+      linksViaServer: mesh.stats.linksViaServer,
+      name: telix.me.name,
+      devices: telix.devices().length,
+      ai,
+      mcp: mcp.enabled() ? "on" : "off",
+      dns: doh ? { overHttps: true, ...doh.stats } : { overHttps: false },
+      uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+      clock: { offsetMs: mesh.clockOffsetMs, ok: !mesh.clockSkewed },
+    };
+  };
+
+  // MCP for AI apps on this computer: off until "telix node mcp on" (see mcp.mjs, docs/mcp.md).
+  const mcp = createMcp({
+    telix, dataDir: config.dataDir, dropDir: config.dropDir, ollamaUrl: config.ollamaUrl,
+    aiOnHere: () => ai.startsWith("on"), status: healthInfo, log,
+  });
+  if (mcp.enabled()) log(`mcp: on at http://${config.httpHost}:${config.httpPort}/mcp (see ~/.telix/mcp-policy.json)`);
+
   let server;
   if (config.httpPort) {
     server = createServer(async (req, res) => {
       const path = new URL(req.url, "http://local").pathname;
+      if (path === "/mcp") return mcp.handleHttp(req, res, config.httpPort).catch((err) => {
+        log(`mcp: ${err.message}`);
+        if (!res.headersSent) res.writeHead(500).end();
+      });
       if (path !== "/health") {
         if (!lan || !authorised(req) || !(await lan.control(req, res, path))) {
           if (!res.headersSent) res.writeHead(404).end();
         }
         return;
       }
-      const links = mesh.neighbours().length;
-      res.writeHead(links > 0 ? 200 : 503, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        peerId: mesh.peerId,
-        network: config.network,
-        role,
-        reachable: reach.reachable,
-        links,
-        tableSize: mesh.table.size,
-        linksViaMesh: mesh.stats.linksViaMesh,
-        linksViaLan: mesh.stats.linksViaLan,
-        bonjour: lan ? { lan: lan.lanUp, port: config.lanPort, nearby: lan.nearby().length } : null,
-        linksViaServer: mesh.stats.linksViaServer,
-        name: telix.me.name,
-        devices: telix.devices().length,
-        ai,
-        dns: doh ? { overHttps: true, ...doh.stats } : { overHttps: false },
-        uptimeSec: Math.round((Date.now() - startedAt) / 1000),
-        clock: { offsetMs: mesh.clockOffsetMs, ok: !mesh.clockSkewed },
-      }));
+      const h = healthInfo();
+      res.writeHead(h.links > 0 ? 200 : 503, { "content-type": "application/json" });
+      res.end(JSON.stringify(h));
     }).listen(config.httpPort, config.httpHost, () =>
       log(`status on http://${config.httpHost}:${config.httpPort}/health`));
   }
