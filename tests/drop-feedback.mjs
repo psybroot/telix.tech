@@ -102,6 +102,30 @@ clearInterval(pruner);
 check(slow === "worth the wait", `an answer quiet for 4 s with a 1 s idle limit still arrives ("${slow}")`);
 for (const t of [phone, home]) t.mesh.opts.extraIdleMs = 120_000;
 
+// 2e. adding a contact when the "connected" answer is lost: trying again completes it
+const bo = await start("bo-laptop");
+const cinv = phone.createInvite("contact", "https://telix.tech/");
+const realSend = phone._sendDirect.bind(phone);
+let dropped = 0;
+phone._sendDirect = (to, body, o) => {
+  if (body.op === "paired" && dropped++ === 0) return Promise.resolve(true);   // the first answer never arrives
+  return realSend(to, body, o);
+};
+bo.pairTimeoutMs = 4_000;
+const first = await bo.acceptInvite({ ...cinv, kind: "contact", wireKind: "contact", inviter: phone.me.id }, { owner: "Bo" })
+  .then(() => "joined", (e) => e.message);
+check(/didn't answer/.test(first), `first try: the answer is lost ("${first}")`);
+check(phone.state.contacts.some((c) => c.name === "Bo") && !bo.state.contacts.length, "phone already added Bo, but Bo doesn't know yet (half paired)");
+const second = await bo.acceptInvite({ ...cinv, kind: "contact", wireKind: "contact", inviter: phone.me.id }, { owner: "Bo" })
+  .then(() => "joined", (e) => e.message);
+check(second === "joined" && bo.state.contacts.some((c) => c.devices.some((d) => d.id === phone.me.id)), `trying again with the same link completes it ("${second}")`);
+const mallory = await start("mallory");
+const third = await mallory.acceptInvite({ ...cinv, kind: "contact", wireKind: "contact", inviter: phone.me.id }, { owner: "M" })
+  .then(() => "joined", (e) => e.message);
+check(/expired|used/.test(third), `another device can't reuse that link ("${third}")`);
+phone._sendDirect = realSend;
+bo.mesh.stop(); mallory.mesh.stop();
+
 // 3. a file to your own device that can't answer fails quickly, with a clear message
 home.mesh.stop();
 phone.transfers.deviceOfferTimeoutMs = 2_000;
