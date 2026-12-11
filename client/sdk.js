@@ -32,6 +32,7 @@ const ID_RE = /^[A-Za-z0-9_-]{16,32}$/;
 const CAPS = ["ai", "drop-folder"]; // things a device can offer its owner
 export const MAX_TEXT = 64 * 1024;  // shared clipboard: characters per item
 const TEXT_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;   // ids a sender may attach to hear back
+const TEXT_DIAL_MS = 8_000;                     // how long a text waits for a direct thread
 
 const cleanName = (s, fallback = "") =>
   (typeof s === "string" ? s.replace(/[\u0000-\u001f]/g, "").trim().slice(0, MAX_NAME) : "") || fallback;
@@ -340,7 +341,18 @@ export class Telix extends EventTarget {
     const { ids } = this._targets(target);
     let n = 0;
     const ack = typeof id === "string" && TEXT_ID_RE.test(id) ? { id } : {};
-    for (const to of ids) if (this._op(to, { op: "text", text, at: Date.now(), ...ack })) n++;
+    for (const to of ids) {
+      if (to === this.mesh.id) continue;
+      const op = { op: "text", text, at: Date.now(), ...ack };
+      if (this.mesh._openLink(to)) { if (this._op(to, op)) n++; continue; }
+      // No direct thread yet: open one first, as files do. Hopping through other nodes
+      // can find no route in a small network, and then the text is silently lost.
+      // If the thread takes too long, send it through the mesh anyway.
+      n++;
+      Promise.race([this.mesh.connect(to), new Promise((r) => setTimeout(r, TEXT_DIAL_MS))])
+        .catch(() => {})
+        .finally(() => this._op(to, op));
+    }
     return n;
   }
 
