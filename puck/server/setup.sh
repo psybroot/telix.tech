@@ -123,7 +123,7 @@ docker compose up -d
 
 echo "waiting for it to answer…"
 for _ in $(seq 1 60); do
-  curl -fsS -o /dev/null "http://127.0.0.1:8003/xiaozhi/ota/" && break
+  curl -fsS -o /dev/null "http://127.0.0.1:8003/xiaozhi/ota/" 2>/dev/null && break
   sleep 5
 done
 
