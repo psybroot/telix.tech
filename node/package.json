@@ -1,6 +1,6 @@
 {
   "name": "telix-node",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Telix native node: an always-on member of the Telix mesh",

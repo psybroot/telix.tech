@@ -83,6 +83,25 @@ await sleep(500);
 const answer = await ai.chat([{ role: "user", content: "hi" }], { model: "tiny:1b", firstTokenTimeoutMs: 15_000 }).catch((e) => e.message);
 check(answer === "hello from tiny:1b", `and an answer, with no thread to start with ("${answer}")`);
 
+// 2d. a slow model (quiet for longer than the idle limit): the thread stays open and the answer arrives
+serveAI(home, { backend: {
+  name: "slow",
+  async models() { return ["slow:1b"]; },
+  async *chat() { await sleep(4_000); yield "worth the wait"; },
+} });
+for (const t of [phone, home]) t.mesh.opts.extraIdleMs = 1_000;
+const pruner = setInterval(() => {
+  for (const [a, b] of [[phone, home], [home, phone]]) {
+    const e = a.mesh.links.get(b.me.id);
+    if (e) e.extra = true;           // as for a thread that isn't part of the routing table
+    a.mesh._pruneExtras();
+  }
+}, 250);
+const slow = await ai.chat([{ role: "user", content: "hi" }], { model: "slow:1b", firstTokenTimeoutMs: 15_000 }).catch((e) => e.message);
+clearInterval(pruner);
+check(slow === "worth the wait", `an answer quiet for 4 s with a 1 s idle limit still arrives ("${slow}")`);
+for (const t of [phone, home]) t.mesh.opts.extraIdleMs = 120_000;
+
 // 3. a file to your own device that can't answer fails quickly, with a clear message
 home.mesh.stop();
 phone.transfers.deviceOfferTimeoutMs = 2_000;
