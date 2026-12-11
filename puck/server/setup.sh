@@ -44,8 +44,12 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl bzip2 openssl nginx certbot python3-certbot-dns-cloudflare docker.io >/dev/null
 if ! docker compose version >/dev/null 2>&1; then
-  apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 \
-    || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 \
+  # Ubuntu: docker-compose-v2. Docker's own repo: docker-compose-plugin.
+  # Debian 13: docker-compose (version 2, installed as a docker plugin).
+  for pkg in docker-compose-v2 docker-compose-plugin docker-compose; do
+    apt-get install -y -qq "$pkg" >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && break
+  done
+  docker compose version >/dev/null 2>&1 \
     || { echo "couldn't install Docker Compose v2 (the 'docker compose' command)"; exit 1; }
 fi
 systemctl enable --now docker >/dev/null
