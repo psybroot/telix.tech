@@ -61,7 +61,8 @@ export class AIClient {
         device: this.device,
         onReply: (op) => (op.error ? done(new Error(op.error)) : done(null, Array.isArray(op.models) ? op.models.filter((m) => typeof m === "string") : [])),
       });
-      if (!this.t._op(this.device, { op: "ai-models", rid })) done(new Error("No route to that device."));
+      this.t._sendDirect(this.device, { op: "ai-models", rid })
+        .then((ok) => { if (!ok) done(new Error("No route to that device.")); });
     });
   }
 
@@ -105,9 +106,8 @@ export class AIClient {
           }
         },
       });
-      if (!this.t._op(this.device, { op: "ai-chat", rid, model, messages: clean })) {
-        finish(new Error("No route to that device."));
-      }
+      this.t._sendDirect(this.device, { op: "ai-chat", rid, model, messages: clean })
+        .then((ok) => { if (!ok) finish(new Error("No route to that device.")); });
     });
   }
 }

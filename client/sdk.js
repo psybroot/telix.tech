@@ -32,7 +32,7 @@ const ID_RE = /^[A-Za-z0-9_-]{16,32}$/;
 const CAPS = ["ai", "drop-folder"]; // things a device can offer its owner
 export const MAX_TEXT = 64 * 1024;  // shared clipboard: characters per item
 const TEXT_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;   // ids a sender may attach to hear back
-const TEXT_DIAL_MS = 8_000;                     // how long a text waits for a direct thread
+const DIAL_MS = 8_000;                          // how long a message waits for a direct thread
 
 const cleanName = (s, fallback = "") =>
   (typeof s === "string" ? s.replace(/[\u0000-\u001f]/g, "").trim().slice(0, MAX_NAME) : "") || fallback;
@@ -343,15 +343,9 @@ export class Telix extends EventTarget {
     const ack = typeof id === "string" && TEXT_ID_RE.test(id) ? { id } : {};
     for (const to of ids) {
       if (to === this.mesh.id) continue;
-      const op = { op: "text", text, at: Date.now(), ...ack };
-      if (this.mesh._openLink(to)) { if (this._op(to, op)) n++; continue; }
-      // No direct thread yet: open one first, as files do. Hopping through other nodes
-      // can find no route in a small network, and then the text is silently lost.
-      // If the thread takes too long, send it through the mesh anyway.
+      if (this.mesh._openLink(to)) { if (this._op(to, { op: "text", text, at: Date.now(), ...ack })) n++; continue; }
       n++;
-      Promise.race([this.mesh.connect(to), new Promise((r) => setTimeout(r, TEXT_DIAL_MS))])
-        .catch(() => {})
-        .finally(() => this._op(to, op));
+      this._sendDirect(to, { op: "text", text, at: Date.now(), ...ack });
     }
     return n;
   }
@@ -374,6 +368,17 @@ export class Telix extends EventTarget {
 
   _op(to, body) {
     return this.mesh.send(to, { telix: 1, ...body });
+  }
+
+  /** Send to one of your devices or a contact's device over a direct thread, opening
+   *  one first if there isn't one. Hopping through other nodes can find no route in a
+   *  small network, and then the message is lost without a word. If the thread takes
+   *  longer than DIAL_MS, send through the mesh anyway. Resolves to _op's result. */
+  async _sendDirect(to, body) {
+    if (!this.mesh._openLink(to) && to !== this.mesh.id) {
+      await Promise.race([this.mesh.connect(to), new Promise((r) => setTimeout(r, DIAL_MS))]).catch(() => {});
+    }
+    return this._op(to, body);
   }
 
   _init({ owner, device }) {
