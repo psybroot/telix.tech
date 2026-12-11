@@ -14,7 +14,8 @@ const CHUNK = 24 * 1024;          // keeps each encrypted message well under 64 
 const WINDOW = 32;                // chunks in flight
 const RETRY_MS = 6_000;
 const MAX_TRIES = 6;
-const OFFER_TIMEOUT_MS = 3 * 60_000;
+const OFFER_TIMEOUT_MS = 3 * 60_000;        // a contact has time to decide
+const DEVICE_OFFER_TIMEOUT_MS = 45_000;     // your own devices accept at once, so silence means unreachable
 const MAX_SIZE = 4 * 1024 ** 3;   // 4 GB
 const XID_RE = /^[A-Za-z0-9_-]{8,40}$/;
 
@@ -25,6 +26,7 @@ export class Transfers {
   constructor(telix) {
     this.t = telix;
     this.all = new Map(); // xid -> transfer (both directions)
+    this.deviceOfferTimeoutMs = DEVICE_OFFER_TIMEOUT_MS;
   }
 
   /** Snapshots of every transfer, newest first. */
@@ -46,9 +48,13 @@ export class Transfers {
     if (!x.targets.length) return this._fail(x, `${label} isn't online right now.`);
     const offer = { op: "offer", xid, name: x.name, size: x.size, type: x.type, count: x.count, chunk: CHUNK };
     for (const to of x.targets) this.t._op(to, offer);
+    const ownOnly = x.targets.every((id) => this.t.relation(id)?.kind === "device");
     x.offerTimer = setTimeout(() => {
-      if (x.status === "waiting") this._fail(x, "No answer.");
-    }, OFFER_TIMEOUT_MS);
+      if (x.status !== "waiting") return;
+      this._fail(x, ownOnly
+        ? `${label} didn't answer. Check it's online and try again.`
+        : `${label} didn't answer within 3 minutes.`);
+    }, ownOnly ? this.deviceOfferTimeoutMs : OFFER_TIMEOUT_MS);
     this._emit(x);
     return this._snap(x);
   }
