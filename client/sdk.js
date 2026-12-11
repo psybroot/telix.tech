@@ -31,6 +31,7 @@ const MAX_NAME = 40;
 const ID_RE = /^[A-Za-z0-9_-]{16,32}$/;
 const CAPS = ["ai", "drop-folder"]; // things a device can offer its owner
 export const MAX_TEXT = 64 * 1024;  // shared clipboard: characters per item
+const TEXT_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;   // ids a sender may attach to hear back
 
 const cleanName = (s, fallback = "") =>
   (typeof s === "string" ? s.replace(/[\u0000-\u001f]/g, "").trim().slice(0, MAX_NAME) : "") || fallback;
@@ -329,13 +330,17 @@ export class Telix extends EventTarget {
   }
 
   /** Shared clipboard: send a piece of text to one of your devices or a contact.
-   *  Returns the number of devices it was sent to. */
-  sendText(target, text) {
+   *  Returns the number of devices it was sent to (handed to the mesh, not yet delivered).
+   *  Give an id (8-40 letters, digits, - or _) to hear back: each device that takes the
+   *  text answers with a "text-ack" event { id, from, name }. Devices on older versions
+   *  don't answer, so treat silence as "not confirmed", not "failed". */
+  sendText(target, text, { id = null } = {}) {
     if (typeof text !== "string" || !text.length) throw new Error("Nothing to send");
     if (text.length > MAX_TEXT) throw new Error(`Text is too long (limit ${MAX_TEXT / 1024}k characters)`);
     const { ids } = this._targets(target);
     let n = 0;
-    for (const id of ids) if (this._op(id, { op: "text", text, at: Date.now() })) n++;
+    const ack = typeof id === "string" && TEXT_ID_RE.test(id) ? { id } : {};
+    for (const to of ids) if (this._op(to, { op: "text", text, at: Date.now(), ...ack })) n++;
     return n;
   }
 
@@ -448,6 +453,12 @@ export class Telix extends EventTarget {
       case "text":
         if (rel && typeof data.text === "string" && data.text.length <= MAX_TEXT) {
           this._emit("text", { from, text: data.text, name: this.nameOf(from), kind: rel.kind, at: Date.now() });
+          if (typeof data.id === "string" && TEXT_ID_RE.test(data.id)) this._op(from, { op: "text-ack", id: data.id });
+        }
+        return;
+      case "text-ack":
+        if (rel && typeof data.id === "string" && TEXT_ID_RE.test(data.id)) {
+          this._emit("text-ack", { id: data.id, from, name: this.nameOf(from) });
         }
         return;
       default: {
