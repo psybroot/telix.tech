@@ -43,10 +43,25 @@ check(a?.id === "t-1234567890" && a.from === home.me.id, "phone hears back that 
 
 // 2. text without an id: no ack (older apps keep working as before)
 let extra = false;
-phone.addEventListener("text-ack", () => { extra = true; });
+const onExtra = () => { extra = true; };
+phone.addEventListener("text-ack", onExtra);
 phone.sendText(home.me.id, "no id");
 await sleep(1_500);
 check(!extra, "no ack is sent when the sender gave no id");
+phone.removeEventListener("text-ack", onExtra);
+
+// 2b. a text when there's no direct thread yet: it opens one first, then arrives
+const link = phone.mesh.links.get(home.me.id);
+if (link) phone.mesh._drop(link);
+await sleep(500);
+check(!phone.mesh._openLink(home.me.id), "the direct thread between phone and home is closed");
+const got2 = new Promise((r) => home.addEventListener("text", (e) => r(e.detail.text), { once: true }));
+const acked2 = new Promise((r) => phone.addEventListener("text-ack", (e) => r(e.detail.id), { once: true }));
+const n2 = phone.sendText(home.me.id, "after the thread closed", { id: "t-second-1234" });
+check(n2 === 1, "sendText reports one device");
+check(await Promise.race([got2, sleep(15_000).then(() => null)]) === "after the thread closed", "home still gets the text (a thread was opened for it)");
+check(await Promise.race([acked2, sleep(10_000).then(() => null)]) === "t-second-1234", "and phone hears it was delivered");
+check(!!phone.mesh._openLink(home.me.id), "phone and home have a direct thread again");
 
 // 3. a file to your own device that can't answer fails quickly, with a clear message
 home.mesh.stop();
