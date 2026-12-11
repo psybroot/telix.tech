@@ -12,6 +12,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(join(HERE, "../node/package.json"));
 const { RTCPeerConnection } = require("node-datachannel/polyfill");
 const { Telix, memoryStore } = await import("../client/sdk.js");
+const { AIClient, serveAI } = await import("../client/ai.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0, passed = 0;
@@ -62,6 +63,25 @@ check(n2 === 1, "sendText reports one device");
 check(await Promise.race([got2, sleep(15_000).then(() => null)]) === "after the thread closed", "home still gets the text (a thread was opened for it)");
 check(await Promise.race([acked2, sleep(10_000).then(() => null)]) === "t-second-1234", "and phone hears it was delivered");
 check(!!phone.mesh._openLink(home.me.id), "phone and home have a direct thread again");
+
+// 2c. Ask AI with no direct thread: the model list and the answer still come back
+serveAI(home, { backend: {
+  name: "stand-in",
+  async models() { return ["tiny:1b"]; },
+  async *chat(model, messages) { yield "hello "; yield `from ${model}`; },
+} });
+const l2 = phone.mesh.links.get(home.me.id);
+if (l2) phone.mesh._drop(l2);
+await sleep(500);
+check(!phone.mesh._openLink(home.me.id), "direct thread closed again before asking the AI");
+const ai = new AIClient(phone, home.me.id);
+const models = await ai.models({ timeoutMs: 15_000 }).catch((e) => e.message);
+check(Array.isArray(models) && models[0] === "tiny:1b", `phone gets home's model list (${JSON.stringify(models)})`);
+const l3 = phone.mesh.links.get(home.me.id);
+if (l3) phone.mesh._drop(l3);
+await sleep(500);
+const answer = await ai.chat([{ role: "user", content: "hi" }], { model: "tiny:1b", firstTokenTimeoutMs: 15_000 }).catch((e) => e.message);
+check(answer === "hello from tiny:1b", `and an answer, with no thread to start with ("${answer}")`);
 
 // 3. a file to your own device that can't answer fails quickly, with a clear message
 home.mesh.stop();
