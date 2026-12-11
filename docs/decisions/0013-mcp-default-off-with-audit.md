@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-11-30
+status: accepted
+date: 2026-12-11
 ---
 
 # 0013. MCP is off by default, granted by name and audited
@@ -24,6 +24,17 @@ The ix in Telix is Information eXchange: an AI acting on your devices must only 
 ## Decision
 
 `~/.telix/mcp-policy.json` grants each tool to callers (`local`, `devices`, a named contact), limits folders, sizes, rates and time, and can hold writes for approval (`confirm`). Every call is a line in `~/.telix/audit/mcp.jsonl` with hashes of arguments and results (not the content), chained to the line before; `telix node audit verify` and `export` check and extract it. Logs rotate monthly and are kept 13 months by default.
+
+Built in 0.3.0 for the local caller:
+- Per-tool grants, `sendTo`, folders, sizes, a rate limit and a time limit.
+- The hash-chained log, rotating monthly and kept 13 months by default.
+- `telix node audit verify|export`.
+
+The log keeps device names and file paths in plain text, so it shows what went where. It stores hashes of text, prompts and results.
+
+Still to come:
+- Grants for callers over the mesh (`devices` or a named contact), which arrive with MCP over the mesh.
+- `confirm`.
 
 ## Consequences
 

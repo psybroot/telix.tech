@@ -11,6 +11,9 @@
 //   telix node nearby              Telix nodes on this network (Bonjour)
 //   telix node pair <name>         ask a nearby node to add this one to its devices
 //   telix node pair --accept CODE  accept such a request here, with the code the other one shows
+//   telix node mcp on|off|status   let AI apps on this computer use your devices (MCP, off by default)
+//   telix node mcp                 the MCP server itself (stdio), for Claude Desktop / Claude Code
+//   telix node audit [verify|export] list, check or export the record of MCP calls
 //   telix version | help
 //
 // Works the same from an installed copy (~/.telix/app) and from a git checkout
@@ -529,6 +532,7 @@ async function cmdStatus() {
     say(`node:     not answering on 127.0.0.1:${process.env.TELIX_HTTP_PORT ?? 7070}`);
   }
   say(`drops:    ${cfg.dropDir ?? join(homedir(), "Telix Drops")}`);
+  if (h) say(`mcp:      ${h.mcp === "on" ? "on (telix node mcp status)" : "off (telix node mcp on)"}`);
   say(`log:      ${b.logs() ?? `journalctl ${linux.user ? "--user " : ""}-u ${UNIT}`}`);
   if (!h) process.exitCode = 1;
 }
@@ -666,6 +670,84 @@ async function cmdUpdate(opts) {
   say(`Updated to ${manifest.version} and restarted.`);
 }
 
+// ---------------------------------------------------------------- MCP
+
+/** "telix node mcp": an MCP server on stdin/stdout for AI apps on this computer.
+ *  "telix node mcp on|off|status|audit": manage it. */
+async function cmdMcp(opts) {
+  const mcp = await import("./mcp.mjs");
+  const sub = opts._[2];
+  const cfg = await loadConfig();
+  const port = Number(process.env.TELIX_HTTP_PORT ?? cfg.env?.TELIX_HTTP_PORT ?? 7070);
+  const command = isWin ? join(APP_ROOT, "bin", "telix.cmd") : join(APP_ROOT, "bin", "telix");
+  if (!sub) return mcp.runStdio({ dataDir: DATA_DIR, port });   // stdout is the protocol: print nothing else
+
+  if (sub === "on" || sub === "off") {
+    const p = await mcp.setEnabled(DATA_DIR, sub === "on");
+    if (sub === "off") return say("MCP is off. AI apps on this computer can no longer use your Telix devices.");
+    const tools = Object.entries(p.tools).filter(([, v]) => v).map(([k]) => k);
+    say(`MCP is on. Tools allowed: ${tools.join(", ")}.
+Policy: ${mcp.policyPath(DATA_DIR)} (edit it to allow or block tools; changes apply on the next call).
+Every call is logged to ${mcp.auditPath(DATA_DIR)}.
+
+Claude Desktop: Settings → Developer → Edit Config, and add:
+  "mcpServers": { "telix": { "command": ${JSON.stringify(command)}, "args": ["node", "mcp"] } }
+Claude Code:
+  claude mcp add telix -- ${JSON.stringify(command)} node mcp
+Other apps (HTTP): http://127.0.0.1:${port}/mcp with the header
+  Authorization: Bearer <the token in ${mcp.tokenPath(DATA_DIR)}>`);
+    if (!(await health())) say(`\nThe node isn't running yet; start it with "telix node install".`);
+    return;
+  }
+  if (sub === "status") {
+    const p = mcp.readPolicy(DATA_DIR);
+    if (p.problem) say(`MCP: off (${p.problem})`);
+    else say(`MCP: ${p.enabled ? "on" : "off"}`);
+    if (p.enabled) {
+      say(`tools:    ${Object.entries(p.tools).filter(([, v]) => v).map(([k]) => k).join(", ")}`);
+      say(`send to:  ${p.sendTo === "devices+contacts" ? "your devices and contacts" : "your devices only"}`);
+      say(`files:    ${p.tools.send_file ? (p.fileRoots.length ? p.fileRoots.join(", ") : "no folders allowed yet") : "sending off"}`);
+      say(`limits:   ${p.toolTimeoutSec} s per AI answer, ${p.maxCallsPerMinute} calls a minute`);
+    }
+    const v = await mcp.verifyAudit(mcp.auditPath(DATA_DIR));
+    say(`audit:    ${v.entries} call${v.entries === 1 ? "" : "s"} logged${v.entries ? (v.ok ? ", chain intact" : `, CHAIN BROKEN at ${v.brokenAt} (${v.reason})`) : ""} (telix node audit)`);
+    return;
+  }
+  fail(`unknown "telix node mcp ${sub}" (use on, off or status)`);
+}
+
+/** "telix node audit [verify|export]": the record of every MCP call. */
+async function cmdAudit(opts) {
+  const mcp = await import("./mcp.mjs");
+  const file = mcp.auditPath(DATA_DIR);
+  const sub = opts._[2] ?? "list";
+  const v = await mcp.verifyAudit(file);
+  const verdict = v.ok
+    ? `${v.entries} entr${v.entries === 1 ? "y" : "ies"}, chain intact${v.trimmed ? " (months older than the retention period were deleted)" : ""}.`
+    : `CHAIN BROKEN at ${v.brokenAt}: ${v.reason}.`;
+  if (!v.ok) process.exitCode = 1;
+  if (sub === "verify") return say(verdict);
+  if (sub === "export") {
+    // Everything (or --from/--to, YYYY-MM-DD) as JSON lines on stdout, for an auditor.
+    const from = typeof opts.from === "string" ? opts.from : "";
+    const to = typeof opts.to === "string" ? opts.to : "9999";
+    for (const r of await mcp.readAudit(file)) {
+      const ts = JSON.parse(r.raw).ts ?? "";
+      if (ts >= from && ts.slice(0, to.length) <= to) process.stdout.write(r.raw + "\n");
+    }
+    return console.error(verdict);
+  }
+  if (sub !== "list") fail(`unknown "telix node audit ${sub}" (use verify or export)`);
+  const rows = await mcp.readAudit(file);
+  if (!rows.length) return say("No MCP calls logged yet.");
+  for (const r of rows.slice(-Number(opts.lines ?? 20))) {
+    const e = JSON.parse(r.raw);
+    say(`${e.ts}  #${e.seq}  ${e.ok ? "ok     " : "refused"}  ${e.tool}${e.args?.to ? ` → ${e.args.to}` : ""}${e.error ? `  (${e.error})` : ""}`);
+  }
+  say(`\n${verdict}`);
+}
+
+
 function usage() {
   say(`telix ${APP_INFO?.version ?? VERSION}
 
@@ -686,6 +768,10 @@ Usage:
   telix node pair <name>           ask a nearby node to add this one to its devices
   telix node pair --accept <code>  on that node: accept, with the code this one shows
   telix node pair --pending        requests waiting here
+  telix node mcp on|off            let AI apps on this computer use your devices (off by default)
+  telix node mcp status            show what's allowed
+  telix node audit [verify|export] list, check or export the record of MCP calls
+  telix node mcp                   the MCP server itself (stdio), for Claude Desktop / Claude Code
   telix version`);
 }
 
@@ -696,6 +782,7 @@ const [group, cmd] = opts._;
 const commands = {
   run: cmdRun, install: cmdInstall, uninstall: cmdUninstall, status: cmdStatus,
   update: cmdUpdate, restart: cmdRestart, logs: cmdLogs, nearby: cmdNearby, pair: cmdPair,
+  mcp: cmdMcp, audit: cmdAudit,
 };
 
 if (group === "version" || opts.version) {

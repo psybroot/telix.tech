@@ -18,8 +18,8 @@ Architecture decision records (ADRs) for Telix: one file per decision, in the
 | [0009](0009-downloads-on-r2.md) | Downloads on dl.telix.tech, installers on telix.tech | accepted |
 | [0010](0010-dns-over-https-for-nodes.md) | DNS over HTTPS for native nodes | accepted |
 | [0011](0011-anchors-via-anchor-sh.md) | Anchors are set up with anchor.sh and updated by fetch and reset | accepted |
-| [0012](0012-node-serves-mcp-locally.md) | Each node serves MCP on its own machine | proposed |
-| [0013](0013-mcp-default-off-with-audit.md) | MCP is off by default, granted by name and audited | proposed |
+| [0012](0012-node-serves-mcp-locally.md) | Each node serves MCP on its own machine | accepted |
+| [0013](0013-mcp-default-off-with-audit.md) | MCP is off by default, granted by name and audited | accepted |
 | [0014](0014-bonjour-on-the-lan.md) | Bonjour on the local network: find, pair with a code, signal directly | accepted |
 | [0015](0015-public-listeners-on-tunnels.md) | Tunnels can listen publicly; TLS ends at home | proposed |
 
