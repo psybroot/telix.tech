@@ -47,6 +47,9 @@ prompt: |
   spoken aloud and shown on a small round screen. Never use lists, headings, asterisks,
   markdown or emoji; if there is more to say, offer to go on.
   If you don't know something, say so plainly.
+  You have no internet and no tools: you can't play music, check the weather or news, set
+  timers or look anything up. You can answer questions from what you know, explain things,
+  chat, tell jokes and play word games. If asked for something else, say you can't do that yet.
 
 system_error_response: "Sorry, the home computer isn't answering right now. Try again in a moment."
 
