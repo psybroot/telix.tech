@@ -123,7 +123,7 @@ for (const t of targets) {
     const src = join(work, "src", t);
     await mkdir(join(src, "node"), { recursive: true });
     await cp(join(ROOT, "client"), join(src, "client"), { recursive: true });
-    for (const f of ["cli.mjs", "telix-node.mjs", "doh.mjs", "bonjour.mjs", "package.json"]) {
+    for (const f of ["cli.mjs", "telix-node.mjs", "doh.mjs", "bonjour.mjs", "mcp.mjs", "package.json"]) {
       await copyFile(join(HERE, f), join(src, "node", f));
     }
     const nm = join(src, "node", "node_modules");

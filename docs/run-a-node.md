@@ -166,6 +166,11 @@ The node finds Ollama by itself, and an **Ask AI** button appears next to it on 
 devices. It offers every model Ollama has. Only your own devices can use it, unless you install
 with `--ai-contacts`. Answers come from your computer; nothing goes to a cloud AI.
 
+
+## Use your devices from Claude (MCP)
+
+The node can let an AI app on this computer use your devices: send them text and files, see what was dropped here, and ask their AI. Claude Desktop and Claude Code can both do this. It's off until you run `telix node mcp on`, it allows only what `~/.telix/mcp-policy.json` permits, and it logs every call. See [Use your devices from Claude](mcp.md).
+
 ## An always-on Mac
 
 In System Settings, turn on **Prevent automatic sleeping when the display is off** and **Start up
