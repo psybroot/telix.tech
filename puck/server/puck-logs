@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""puck-logs: the Puck voice server's log, in English.
+
+The voice server (xiaozhi-esp32-server) writes its log messages in Chinese and has no
+setting to change that. This shows the same log with the messages translated and the
+prefix shortened. Lines it doesn't recognise are shown as they are.
+
+  puck-logs              last 50 lines, then follow (Ctrl-C to stop)
+  puck-logs 200          last 200 lines, then follow
+  puck-logs --since 10m  everything from the last 10 minutes, then follow
+  puck-logs --no-follow  print and exit
+  puck-logs --raw        the original log, untranslated
+
+Installed to /usr/local/bin by setup.sh. Uses sudo for docker if needed.
+"""
+import os
+import re
+import subprocess
+import sys
+
+PUCK_DIR = os.environ.get("PUCK_DIR", "/opt/telix-puck")
+
+# Whole messages first: "{}" stands for any value, kept in place.
+MESSAGES = [
+    # starting up
+    ("启动全局GC管理器，间隔{}秒", "memory clean-up every {} s"),
+    ("停止全局GC管理器", "memory clean-up stopped"),
+    ("GC循环任务已退出", "memory clean-up loop ended"),
+    ("GC循环任务被取消", "memory clean-up loop cancelled"),
+    ("初始化组件: {}成功 {}", "loaded {}: {}"),
+    ("初始化组件失败: {}", "couldn't load a component: {}"),
+    ("快速初始化组件: prompt成功 {}", "prompt ready: {}"),
+    ("ASR模块初始化完成", "speech recognition ready"),
+    ("本地 ASR 已加载，后续连接共享: {}", "speech recognition loaded, shared by all connections: {}"),
+    ("复用已加载的本地 ASR 实例: {}", "reusing the loaded speech recognition: {}"),
+    ("OTA接口是\t{}", "check-in (OTA) address inside bee: {}"),
+    ("OTA接口是{}", "check-in (OTA) address inside bee: {}"),
+    ("视觉分析接口是\t{}", "vision address inside bee: {}"),
+    ("视觉分析接口是{}", "vision address inside bee: {}"),
+    ("Websocket地址是\t{}", "websocket address inside bee: {}"),
+    ("Websocket地址是{}", "websocket address inside bee: {}"),
+    ("mcp接入点不符合规范", "MCP endpoint not set (fine: only needed for Puck-as-a-tool)"),
+    ("mcp接入点是\t{}", "MCP endpoint: {}"),
+    ("=======上面的地址是websocket协议地址，请勿用浏览器访问=======", None),
+    ("如想测试websocket请启动digital-human模块，打开浏览器交互测试", None),
+    ("=============================================================", None),
+    ("服务器已关闭，程序退出。", "server stopped"),
+    ("任务被取消，清理资源中...", "stopping, cleaning up…"),
+    ("手动中断，程序终止。", "interrupted, stopping"),
+    ("HTTP服务器启动失败: {}", "HTTP server failed to start: {}"),
+    # check-in
+    ("OTA请求设备ID: {}", "check-in from Puck {}"),
+    ("OTA请求ClientID: {}", "check-in client ID: {}"),
+    ("未配置MQTT网关，为设备 {} 下发WebSocket配置", "sent websocket settings to {}"),
+    ("为设备 {} 下发MQTT网关配置", "sent MQTT settings to {}"),
+    ("查找型号 {} 的固件，找到 {} 个候选", "firmware updates for {}: {} found"),
+    ("设备 {} 固件已是最新: {}", "{} firmware is up to date ({})"),
+    ("检查固件版本时出错: {}", "error checking firmware version: {}"),
+    ("刷新固件缓存失败: {}", "couldn't refresh the firmware list: {}"),
+    ("OTA GET请求异常: {}", "check-in (GET) error: {}"),
+    ("OTA POST处理异常: {}", "check-in (POST) error: {}"),
+    ("获取设备型号失败: {}", "couldn't read the device model: {}"),
+    # connection
+    ("配置输出音频采样率为: {}", "audio out: {} Hz"),
+    ("收到hello消息：{}", "Puck said hello: {}"),
+    ("收到listen消息：{}", "listen: {}"),
+    ("收到mcp消息：{}", "device tools message: {}"),
+    ("收到abort消息：{}", "stop: {}"),
+    ("收到{}消息：{}", "{} message: {}"),
+    ("收到未知类型消息：{}", "unknown message: {}"),
+    ("使用快速提示词: {}", "prompt: {}"),
+    ("系统提示词已增强更新", "prompt updated with time and place"),
+    ("构建增强提示词失败: {}", "couldn't add time and place to the prompt: {}"),
+    ("加载提示词模板失败: {}", "couldn't load the prompt template: {}"),
+    ("声纹识别URL未配置，声纹识别将被禁用", "voice ID not set up (off)"),
+    ("声纹识别功能未启用", "voice ID off"),
+    ("客户端设备支持的工具数量: {}", "Puck offers {} tools"),
+    ("当前支持的函数列表: {}", "tools: {}"),
+    ("函数描述列表已刷新", "tool list refreshed"),
+    ("客户端断开连接", "Puck disconnected"),
+    ("连接资源已释放", "connection closed"),
+    ("连接超时，准备关闭", "no activity, closing the connection"),
+    ("超时检查任务已退出", "idle timer stopped"),
+    ("超时检查任务出错: {}", "idle timer error: {}"),
+    ("处理连接时出错: {}", "connection error: {}"),
+    ("关闭连接时出错: {}", "error closing the connection: {}"),
+    ("关闭WebSocket连接时出错: {}", "error closing the websocket: {}"),
+    ("连接来自:MQTT网关", "connection came through the MQTT gateway"),
+    ("无法获取请求路径", "couldn't read the request path"),
+    # listening and answering
+    ("识别文本: {}", "heard: {}"),
+    ("识别文本：空", "heard: (nothing)"),
+    ("识别语言: {}", "language: {}"),
+    ("识别情绪: {}", "mood: {}"),
+    ("识别说话人: {}", "speaker: {}"),
+    ("语音识别失败: {}", "speech recognition failed: {}"),
+    ("ASR识别失败: {}", "speech recognition failed: {}"),
+    ("ASR 初始化异常: {}", "speech recognition failed to start: {}"),
+    ("ASR 未就绪，已暂存本次语音停止事件", "speech recognition not ready yet, holding this question"),
+    ("处理语音停止失败: {}", "error ending a question: {}"),
+    ("VAD 未加载，本连接的音频帧将全部丢弃", "voice detection not loaded: this connection's audio will be ignored"),
+    ("Opus解码错误: {}", "audio decode error: {}"),
+    ("大模型收到用户消息: {}", "asked the AI: {}"),
+    ("LLM生成回复失败: {}", "the AI failed to answer: {}"),
+    ("LLM 处理出错 {}: {}", "AI error on '{}': {}"),
+    ("发送第一段语音: {}", "speaking (first part): {}"),
+    ("发送音频消息: {}, {}", "speaking ({}): {}"),
+    ("发送音频失败: {}", "couldn't send audio: {}"),
+    ("音频发送循环异常: {}", "audio sending error: {}"),
+    ("收到打断信息，终止TTS文本处理线程", "interrupted, stopped speaking"),
+    ("结束对话，无需发送结束提示语", "conversation ended"),
+    ("识别到明确的退出命令: {}", "heard a goodbye: {}"),
+    ("播放唤醒词回复: {}", "greeting: {}"),
+    ("唤醒词回复收尾失败: {}", "greeting error: {}"),
+    ("临时音频文件生成失败: {}", "couldn't make a temporary audio file: {}"),
+    ("PCM数据为空，无法转换WAV", "no audio to convert"),
+    ("PCM转WAV失败: {}", "audio conversion failed: {}"),
+    ("WAV转换失败: {}", "audio conversion failed: {}"),
+    ("下发 ASR 不可用提示失败: {}", "couldn't tell the Puck speech recognition is down: {}"),
+    # tools and intent
+    ("检测到函数调用意图: {}", "AI wants to use a tool: {}"),
+    ("调用函数: {}, 参数: {}", "using tool {} with {}"),
+    ("执行工具: {}，参数: {}", "running tool {} with {}"),
+    ("执行工具 {} 时出错: {}", "tool {} failed: {}"),
+    ("发送客户端mcp工具调用请求: {}，参数: {}", "asking the Puck to run {} with {}"),
+    ("工具调用失败: {}", "tool failed: {}"),
+    ("工具处理器清理完成", "tools cleaned up"),
+    ("工具处理器清理失败: {}", "tools clean-up failed: {}"),
+    ("统一工具处理器初始化完成", "tools ready"),
+    ("统一工具处理器初始化失败: {}", "tools failed to load: {}"),
+    ("工具列表格式错误", "the tool list was malformed"),
+    ("工具名称冲突: {}", "two tools share the name {}"),
+    ("处理function call错误: {}", "tool call error: {}"),
+    ("意图识别失败: {}", "intent detection failed: {}"),
+    ("使用主LLM作为意图识别模型", "using the main AI to detect intents"),
+    ("客户端不支持MCP，无法发送MCP消息", "the Puck doesn't support tools"),
+    ("发送MCP消息失败: {}", "couldn't send a tools message: {}"),
+    ("获取位置信息失败: {}", "couldn't look up the location: {}"),
+    ("获取天气信息失败: {}", "couldn't get the weather: {}"),
+    ("保存记忆失败: {}", "couldn't save memory: {}"),
+    # English messages that need a word of explanation
+    ("Abort message received", "interrupted (you spoke or pressed the button)"),
+    ("Abort message received-end", None),
+    # errors
+    ("错误详情: {}", "details: {}"),
+    ("错误堆栈: {}", "stack: {}"),
+    ("执行GC时出错: {}", "memory clean-up error: {}"),
+]
+
+# Phrases for anything the list above doesn't cover.
+WORDS = [
+    ("声纹识别", "voice ID"), ("语音识别", "speech recognition"), ("大模型", "AI"),
+    ("初始化", "start"), ("失败", " failed"), ("成功", " ok"), ("错误", "error"),
+    ("异常", "error"), ("超时", "timed out"), ("连接", "connection"), ("客户端", "Puck"),
+    ("服务端", "server"), ("服务器", "server"), ("设备", "device"), ("工具", "tool"),
+    ("音频", "audio"), ("消息", "message"), ("配置", "settings"), ("固件", "firmware"),
+    ("接入点", "endpoint"), ("请求", "request"), ("参数", "arguments"), ("已关闭", "closed"),
+    ("已启用", "on"), ("已禁用", "off"), ("未配置", "not set"), ("提示词", "prompt"),
+    ("文本", "text"), ("识别", "recognised"), ("发送", "send"), ("收到", "got"),
+    ("处理", "handling"), ("模型", "model"), ("文件", "file"), ("下载", "download"),
+    ("上报", "report"), ("说话人", "speaker"), ("意图", "intent"), ("记忆", "memory"),
+    ("，", ", "), ("：", ": "), ("。", ". "), ("！", "!"), ("（", "("), ("）", ")"),
+]
+
+
+def compile_messages():
+    out = []
+    for zh, en in MESSAGES:
+        parts = [re.escape(p) for p in zh.split("{}")]
+        out.append((re.compile("^" + "(.*?)".join(parts) + "$", re.S), en))
+    return out
+
+
+PATTERNS = compile_messages()
+HAN = re.compile(r"[\u4e00-\u9fff]")
+# 261211 16:04:37[0.9.8_SiShOlKonocaCh][core.connection]-INFO-message
+PREFIX = re.compile(r"^(?:\S+\s+\|\s+)?\d{6} (\d\d:\d\d:\d\d)\[[^\]]*\]\[([^\]]*)\]-([A-Z]+)-(.*)$", re.S)
+
+
+# Messages the server logs as errors but that are expected on a Puck setup.
+HARMLESS = ("MCP endpoint not set",)
+
+
+def translate(msg):
+    for rx, en in PATTERNS:
+        m = rx.match(msg)
+        if m:
+            if en is None:
+                return None
+            return en.format(*(g.strip() for g in m.groups()))
+    if not HAN.search(msg):
+        return msg
+    for zh, en in WORDS:
+        msg = msg.replace(zh, en)
+    return msg
+
+
+def line_out(line):
+    line = line.rstrip("\n")
+    m = PREFIX.match(line)
+    if not m:
+        text = translate(line.split("| ", 1)[-1] if " | " in line else line)
+        return text
+    time, where, level, msg = m.groups()
+    text = translate(msg)
+    if text is None:
+        return None
+    level = "" if level == "INFO" or text.startswith(HARMLESS) else level + " "
+    return f"{time} {level}{text}"
+
+
+def main(argv):
+    raw = "--raw" in argv
+    follow = "--no-follow" not in argv
+    args = [a for a in argv if a not in ("--raw", "--no-follow")]
+    cmd = ["docker", "compose", "--project-directory", PUCK_DIR, "logs", "--no-log-prefix"]
+    if follow:
+        cmd.append("-f")
+    if args[:1] == ["--since"] and len(args) > 1:
+        cmd += ["--since", args[1]]
+    else:
+        cmd += ["--tail", args[0] if args and args[0].isdigit() else "50"]
+    cmd.append("voice")
+    if os.geteuid() != 0:
+        cmd = ["sudo"] + cmd
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                            errors="replace")
+    try:
+        for line in proc.stdout:
+            out = line.rstrip("\n") if raw else line_out(line)
+            if out is not None:
+                print(out, flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        proc.terminate()
+
+
+if __name__ == "__main__":
+    if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
+        print(__doc__.strip())
+    else:
+        main(sys.argv[1:])

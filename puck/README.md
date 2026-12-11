@@ -71,12 +71,31 @@ See [Run a node → Tunnels](../docs/run-a-node.md#tunnels) for how forwarding w
 
 ## Point the Puck at it
 
-1. Flash the xiaozhi firmware for `waveshare/esp32-s3-touch-amoled-1.75` (a release build, or build
-   it with ESP-IDF).
-2. On first start the Puck opens a Wi-Fi setup hotspot. Join it, pick your Wi-Fi network and put the
-   check-in address from `setup.sh` into **Custom OTA URL**.
-3. It restarts, checks in, and connects to your voice server. Press the BOOT button (or say the
-   firmware's wake word) and talk.
+1. Flash the xiaozhi firmware for your board: `esp32-s3-touch-amoled-1.75`, or
+   `esp32-s3-touch-amoled-1.75c` for the version in the aluminium case (its screen stays dark on the
+   1.75 build). A release build is fine; it's in English by default.
+2. On first start the Puck opens an open Wi-Fi hotspot called `Xiaozhi-XXXX`. Join it (the setup
+   page is at http://192.168.4.1), pick your Wi-Fi network, then **before restarting** open the
+   **Advanced** tab, put the check-in address from `setup.sh` into **OTA URL** and save that tab too.
+3. It restarts, checks in, and connects to your voice server. Press the BOOT button (the smaller of
+   the two on the aluminium case) or say the firmware's wake word, ask one thing, and wait for the
+   answer: speaking again cancels the answer it's working on.
+
+If it reads out a six-digit activation code, it checked in with xiaozhi's public server instead (the
+OTA URL wasn't saved). Don't enter the code anywhere. With the Puck on USB, clear its saved settings
+and it starts in setup mode again:
+
+    python3 -m esptool --chip esp32s3 -p /dev/cu.usbmodem… erase_region 0x9000 0x4000
+
+## Logs
+
+`puck-logs` on the voice server shows its log in English (the server itself logs in Chinese):
+`heard: …`, `asked the AI: …`, `speaking: …`. `puck-logs --since 10m`, `puck-logs --raw`.
+How long each answer took is in Ollama's log: `journalctl -u ollama | grep chat/completions`.
+
+On an older CPU keep the 1B model and `Intent: nointent` (the defaults). With tools switched on
+(`function_call`) every question carries the tool descriptions, and on a 2011 i5 that made each
+answer take minutes.
 
 ## Licences
 

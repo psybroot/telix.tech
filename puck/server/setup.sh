@@ -44,8 +44,12 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl bzip2 openssl nginx certbot python3-certbot-dns-cloudflare docker.io >/dev/null
 if ! docker compose version >/dev/null 2>&1; then
-  apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 \
-    || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 \
+  # Ubuntu: docker-compose-v2. Docker's own repo: docker-compose-plugin.
+  # Debian 13: docker-compose (version 2, installed as a docker plugin).
+  for pkg in docker-compose-v2 docker-compose-plugin docker-compose; do
+    apt-get install -y -qq "$pkg" >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && break
+  done
+  docker compose version >/dev/null 2>&1 \
     || { echo "couldn't install Docker Compose v2 (the 'docker compose' command)"; exit 1; }
 fi
 systemctl enable --now docker >/dev/null
@@ -65,6 +69,7 @@ fi
 say "files in $PUCK_DIR"
 mkdir -p "$PUCK_DIR/data" "$PUCK_DIR/models"
 cp "$HERE/docker-compose.yml" "$PUCK_DIR/docker-compose.yml"
+install -m 755 "$HERE/puck-logs" /usr/local/bin/puck-logs
 if [ ! -f "$PUCK_DIR/models/$SHERPA/model.int8.onnx" ]; then
   echo "downloading the speech-recognition model (about 160 MB)…"
   curl -fsSL "$SHERPA_URL" | tar -xj -C "$PUCK_DIR/models" "$SHERPA/model.int8.onnx" "$SHERPA/tokens.txt"
@@ -119,7 +124,7 @@ docker compose up -d
 
 echo "waiting for it to answer…"
 for _ in $(seq 1 60); do
-  curl -fsS -o /dev/null "http://127.0.0.1:8003/xiaozhi/ota/" && break
+  curl -fsS -o /dev/null "http://127.0.0.1:8003/xiaozhi/ota/" 2>/dev/null && break
   sleep 5
 done
 
@@ -137,5 +142,5 @@ Next:
   3. On this node:  TELIX_EXPOSE=$PUCK_PORT
   4. Put the address above into the Puck (see puck/README.md).
 
-Logs: cd $PUCK_DIR && docker compose logs -f voice
+Logs, in English: puck-logs   (the original: cd $PUCK_DIR && docker compose logs -f voice)
 DONE
