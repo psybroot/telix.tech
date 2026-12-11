@@ -189,6 +189,24 @@ PREFIX = re.compile(r"^(?:\S+\s+\|\s+)?\d{6} (\d\d:\d\d:\d\d)\[[^\]]*\]\[([^\]]*
 HARMLESS = ("MCP endpoint not set",)
 
 
+TOKEN = re.compile(r"(Bearer\s+)[\w.\-]+")
+SHORTEN = [
+    # The Puck connecting: show who, hide its login token and the websocket noise.
+    (re.compile(r"^(\S+) conn - Headers: .*'device-id': '([^']+)'.*$", re.S), r"Puck \2 connected"),
+    (re.compile(r"^Puck said hello: .*$", re.S), None),
+    (re.compile(r"^device tools message: .*$", re.S), None),
+    (re.compile(r"^listen: .*\"state\":\"(\w+)\".*$", re.S), r"listening: \1"),
+    (re.compile(r"^prompt: .*$", re.S), None),
+]
+
+
+def tidy(text):
+    for rx, repl in SHORTEN:
+        if rx.match(text):
+            return None if repl is None else rx.sub(repl, text)
+    return TOKEN.sub(r"\1…", text)
+
+
 def translate(msg):
     for rx, en in PATTERNS:
         m = rx.match(msg)
@@ -211,6 +229,9 @@ def line_out(line):
         return text
     time, where, level, msg = m.groups()
     text = translate(msg)
+    if text is None:
+        return None
+    text = tidy(text)
     if text is None:
         return None
     level = "" if level == "INFO" or text.startswith(HARMLESS) else level + " "
