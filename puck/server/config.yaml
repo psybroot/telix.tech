@@ -52,7 +52,12 @@ selected_module:
   LLM: OllamaLLM
   TTS: KokoroTTS
   Memory: nomem
-  Intent: function_call
+  # nointent: questions go to the model without the tool list. With function_call the server
+  # adds every tool's description (volume, brightness, Wi-Fi setup…) and the time to each
+  # question; on an older CPU (tested: i5-2415M) that took the 1B model minutes per answer
+  # and the Puck timed out. Switch to function_call on faster hardware to get voice control
+  # of the Puck's volume and screen.
+  Intent: nointent
 
 Intent:
   function_call:
