@@ -29,7 +29,7 @@ Puck ── Wi-Fi ── internet ──▶ anchor (public address)
                                └─ voice server (xiaozhi-esp32-server)
                                     ├─ voice detection: Silero VAD
                                     ├─ speech to text:  Sherpa-ONNX SenseVoice
-                                    ├─ answers:         Ollama (e.g. llama3.2:1b)
+                                    ├─ answers:         Ollama (e.g. gemma3:1b)
                                     └─ text to speech:  Kokoro
 ```
 
@@ -96,6 +96,10 @@ How long each answer took is in Ollama's log: `journalctl -u ollama | grep chat/
 The server's own prompt template is long, defaults to answering in Chinese (an English voice then
 reads each character as "Chinese letter"), and looks up the Puck's location and weather online.
 `puck-prompt.txt` replaces it: our prompt plus the date and time, nothing fetched.
+
+Default model: `gemma3:1b`. Compared on bee with the Puck's instructions at temperature 0.3,
+llama3.2:1b claimed it could play music and control the TV, qwen2.5:1.5b said it could play
+music, and gemma3:1b said plainly what it can't do.
 
 On an older CPU keep the 1B model and `Intent: nointent` (the defaults). With tools switched on
 (`function_call`) every question carries the tool descriptions, and on a 2011 i5 that made each
