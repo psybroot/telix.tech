@@ -26,13 +26,14 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const randomToken = (n = 16) => b64u(crypto.getRandomValues(new Uint8Array(n)));
 const INVITE_TTL_MS = 15 * 60_000;
-const PAIR_TIMEOUT_MS = 25_000;
+const PAIR_TIMEOUT_MS = 45_000;
 const MAX_NAME = 40;
 const ID_RE = /^[A-Za-z0-9_-]{16,32}$/;
 const CAPS = ["ai", "drop-folder"]; // things a device can offer its owner
 export const MAX_TEXT = 64 * 1024;  // shared clipboard: characters per item
 const TEXT_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;   // ids a sender may attach to hear back
 const DIAL_MS = 8_000;                          // how long a message waits for a direct thread
+const PAIR_DIAL_MS = 20_000;                    // joining waits longer: a relayed thread can be slow
 
 const cleanName = (s, fallback = "") =>
   (typeof s === "string" ? s.replace(/[\u0000-\u001f]/g, "").trim().slice(0, MAX_NAME) : "") || fallback;
@@ -173,6 +174,8 @@ export class Telix extends EventTarget {
     this.store = store;
     this.invites = new Map();  // token -> { kind, expires }
     this.pairing = new Map();  // token -> { inviter, resolve, reject }
+    this.usedInvites = new Map(); // token -> { from, reply, expires }: to answer a retried join
+    this.pairTimeoutMs = PAIR_TIMEOUT_MS;
     this._online = new Set();
     this._ops = new Map();     // op name -> handler(from, data, relation)
     this.transfers = new Transfers(this);
@@ -292,25 +295,23 @@ export class Telix extends EventTarget {
       if (me && device !== undefined) me.name = cleanName(device, me.name);
       await this._save(false);
     }
-    // A direct thread first makes the handshake (and later drops) quicker.
-    await Promise.race([this.mesh.connect(invite.inviter), new Promise((r) => setTimeout(r, 8000))]);
-
     const result = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pairing.delete(invite.token);
         reject(new Error("The other device didn't answer. Keep Telix open on it and try again."));
-      }, PAIR_TIMEOUT_MS);
+      }, this.pairTimeoutMs);
       this.pairing.set(invite.token, {
         inviter: invite.inviter,
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
       });
     });
-    this._op(invite.inviter, {
+    // Over a direct thread: through a relay one can take more than 8 s to come up.
+    this._sendDirect(invite.inviter, {
       op: "pair", token: invite.token, kind: invite.wireKind ?? invite.kind,
       webId: this.state.webId, owner: this.state.owner,
       devices: this.state.devices, contacts: this.state.contacts, friends: this.state.contacts,
-    });
+    }, { waitMs: PAIR_DIAL_MS });
     return result;
   }
 
@@ -374,9 +375,9 @@ export class Telix extends EventTarget {
    *  one first if there isn't one. Hopping through other nodes can find no route in a
    *  small network, and then the message is lost without a word. If the thread takes
    *  longer than DIAL_MS, send through the mesh anyway. Resolves to _op's result. */
-  async _sendDirect(to, body) {
+  async _sendDirect(to, body, { waitMs = DIAL_MS } = {}) {
     if (!this.mesh._openLink(to) && to !== this.mesh.id) {
-      await Promise.race([this.mesh.connect(to), new Promise((r) => setTimeout(r, DIAL_MS))]).catch(() => {});
+      await Promise.race([this.mesh.connect(to), new Promise((r) => setTimeout(r, waitMs))]).catch(() => {});
     }
     return this._op(to, body);
   }
@@ -487,12 +488,23 @@ export class Telix extends EventTarget {
   }
 
   async _onPair(from, data) {
+    // The same device trying again after our answer got lost: answer again.
+    const done = this.usedInvites.get(data.token);
+    if (done && done.from === from && done.expires > Date.now()) {
+      this._sendDirect(from, done.reply);
+      return;
+    }
     const inv = this.invites.get(data.token);
     if (!inv || inv.expires < Date.now() || inv.kind !== kindOf(data.kind) || (inv.onlyFrom && inv.onlyFrom !== from)) {
-      this._op(from, { op: "pair-fail", token: data.token });
+      this._sendDirect(from, { op: "pair-fail", token: data.token });
       return;
     }
     this.invites.delete(data.token); // one use only
+    const answer = (reply) => {
+      this.usedInvites.set(data.token, { from, reply, expires: inv.expires });
+      for (const [t, u] of this.usedInvites) if (u.expires < Date.now()) this.usedInvites.delete(t);
+      this._sendDirect(from, reply);
+    };
     const theirDevices = cleanDevices(data.devices);
     const theirName = theirDevices.find((d) => d.id === from)?.name ?? "Device";
 
@@ -500,17 +512,17 @@ export class Telix extends EventTarget {
       if (!this.state.devices.some((d) => d.id === from)) this.state.devices.push({ id: from, name: theirName });
       this._mergeContacts(contactsIn(data));
       await this._save(true);
-      this._op(from, { op: "paired", token: data.token, kind: "device", state: withOldNames(this.state) });
+      answer({ op: "paired", token: data.token, kind: "device", state: withOldNames(this.state) });
       this._emit("paired", { kind: "device", name: theirName, id: from });
     } else {
       if (data.webId === this.state.webId || !theirDevices.some((d) => d.id === from)) {
-        this._op(from, { op: "pair-fail", token: data.token });
+        this._sendDirect(from, { op: "pair-fail", token: data.token });
         return;
       }
       const name = cleanName(data.owner, "Contact");
       this._mergeContacts([{ webId: data.webId, name, devices: theirDevices }]);
       await this._save(true);
-      this._op(from, {
+      answer({
         op: "paired", token: data.token, kind: "contact",
         webId: this.state.webId, owner: this.state.owner, devices: this.state.devices,
       });
