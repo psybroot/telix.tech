@@ -19,7 +19,7 @@
 #                   "dns_cloudflare_api_token = <token with Zone:DNS:Edit>"   (required
 #                   unless a certificate for PUCK_DOMAIN already exists)
 #   CERT_EMAIL      email for Let's Encrypt notices                  (default: none)
-#   OLLAMA_MODEL    model to answer with                             (default llama3.2:1b)
+#   OLLAMA_MODEL    model to answer with                             (default gemma3:1b)
 #   TZ_OFFSET       hours from UTC for the assistant's clock         (default: this machine's)
 #   PUCK_DIR        where it lives                                   (default /opt/telix-puck)
 #
@@ -29,7 +29,7 @@ set -euo pipefail
 
 PUCK_DOMAIN=${PUCK_DOMAIN:?set PUCK_DOMAIN, e.g. puck.example.com}
 PUCK_PORT=${PUCK_PORT:-8443}
-OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:1b}
+OLLAMA_MODEL=${OLLAMA_MODEL:-gemma3:1b}
 PUCK_DIR=${PUCK_DIR:-/opt/telix-puck}
 HERE=$(cd "$(dirname "$0")" && pwd)
 SHERPA=sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
@@ -62,10 +62,11 @@ if curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
     echo "Ollama is running but $OLLAMA_MODEL isn't pulled; pulling it now"
     command -v ollama >/dev/null && ollama pull "$OLLAMA_MODEL" || echo "warning: run: ollama pull $OLLAMA_MODEL"
   fi
-  # The Puck's own copy of the model, capped at about three spoken sentences: long answers
-  # took longer to speak than the voice server waits for.
+  # The Puck's own copy of the model, capped at about three spoken sentences (long answers
+  # took longer to speak than the voice server waits for) and at a low temperature, so it
+  # sticks to its instructions instead of role-playing.
   if command -v ollama >/dev/null; then
-    printf 'FROM %s\nPARAMETER num_predict %s\n' "$OLLAMA_MODEL" "${PUCK_MAX_TOKENS:-80}" > /tmp/puck.Modelfile
+    printf 'FROM %s\nPARAMETER num_predict %s\nPARAMETER temperature 0.3\n' "$OLLAMA_MODEL" "${PUCK_MAX_TOKENS:-80}" > /tmp/puck.Modelfile
     ollama create telix-puck -f /tmp/puck.Modelfile >/dev/null && echo "made telix-puck (from $OLLAMA_MODEL, answers capped)"
     rm -f /tmp/puck.Modelfile
   fi
