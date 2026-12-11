@@ -76,7 +76,10 @@ export class AIClient {
       let next = 0;
       let text = "";
       let timer = setTimeout(() => finish(new Error("No answer from that device.")), firstTokenTimeoutMs);
+      // A slow model can take minutes before its first word; keep the thread open meanwhile.
+      const release = this.t.mesh.hold(this.device);
       const finish = (err) => {
+        release();
         clearTimeout(timer);
         this.t._aiPending.delete(rid);
         signal?.removeEventListener("abort", onAbort);
@@ -188,6 +191,8 @@ export function serveAI(telix, { backend, allowContacts = false, maxConcurrent =
 
     const ctl = new AbortController();
     running.set(op.rid, { ctl, from });
+    // Keep the thread back to the asker open while the model works (it can be quiet for minutes).
+    const release = telix.mesh.hold(from);
     const started = Date.now();
     let pending = "";
     let flushAt = 0;
@@ -208,6 +213,7 @@ export function serveAI(telix, { backend, allowContacts = false, maxConcurrent =
       flush();
       if (err.name !== "AbortError") send({ error: err.message || "The AI failed." });
     } finally {
+      release();
       running.delete(op.rid);
     }
   });

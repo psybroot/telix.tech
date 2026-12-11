@@ -701,6 +701,17 @@ export class MeshCore extends EventTarget {
     }
   }
 
+  /** Keep the thread to this peer from being closed as idle while something is under
+   *  way that may be quiet for a while (an AI answer still being worked out). Works
+   *  across reconnects. Returns release(); call it when done. */
+  hold(id) {
+    const touch = () => { const e = this.links.get(id); if (e) e.lastUsed = Date.now(); };
+    touch();
+    const timer = setInterval(touch, Math.max(1_000, Math.floor(this.opts.extraIdleMs / 4)));
+    let released = false;
+    return () => { if (!released) { released = true; clearInterval(timer); touch(); } };
+  }
+
   _pruneExtras() {
     const cutoff = Date.now() - this.opts.extraIdleMs;
     for (const e of [...this.links.values()]) {
