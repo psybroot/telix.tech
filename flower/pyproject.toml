@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "telixfl"
-version = "1.0.0"
-description = "Federated learning across your Telix devices: each device trains on its own data; only model weights travel, encrypted, over the Telix web."
-license = "Apache-2.0"
-dependencies = ["flwr>=1.45", "numpy>=1.26"]
+version = "2.0.0"
+description = "Federated learning across your Telix devices: each device learns from its own handwritten digits; only model weights travel, encrypted, over the Telix web."
+license = "MIT"
+dependencies = ["flwr>=1.45", "numpy>=1.26", "scikit-learn>=1.3"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["telixfl"]
@@ -20,6 +20,7 @@ serverapp = "telixfl.server_app:app"
 clientapp = "telixfl.client_app:app"
 
 [tool.flwr.app.config]
-num-server-rounds = 5
+num-server-rounds = 10
 local-steps = 20
-learning-rate = 0.05
+learning-rate = 0.5
+min-devices = 3
