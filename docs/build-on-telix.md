@@ -179,7 +179,8 @@ telix.onOp("myapp-sync", (from, data, relation) => { /* relation.kind is "device
 
 `client/telix.js` exports `Mesh`, which the SDK is built on: peer IDs, routing and WebRTC links
 without the idea of devices or contacts. `client/tunnel.js` (Node.js) carries TCP ports between
-devices, which is how [Flower federated learning](../flower) runs across a user's devices.
+devices, which is how [Flower federated learning](../flower/README.md) runs across a user's devices
+(`telix fl start` and `telix fl join` set it up).
 
 ## How the mesh keeps data private
 
