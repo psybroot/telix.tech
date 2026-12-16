@@ -124,7 +124,7 @@ public:
         lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES*  0.1, 0);
         lv_display_add_event_cb(display_, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, NULL);
         // Telix: a screen of its own on top of the xiaozhi face; swipe left or right to switch.
-        telix_.Create(lv_screen_active(), lv_obj_get_style_text_font(status_bar_, 0));
+        telix_.Create(lv_screen_active(), lv_obj_get_style_text_font(status_bar_, LV_PART_MAIN));
     }
 
     TelixScreen telix_;

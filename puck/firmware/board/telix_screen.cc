@@ -10,6 +10,8 @@
 
 #include <cmath>
 #include <cstring>
+#include <type_traits>
+#include <utility>
 
 #define TAG "TelixScreen"
 
@@ -41,6 +43,16 @@ lv_obj_t* Dot(lv_obj_t* parent, int x, int y, int r, uint32_t color, bool hollow
     }
     lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
     return d;
+}
+
+// ReadAll() returns a string in some versions of the network library and a result in others.
+template <class T>
+std::string AsString(T&& v) {
+    if constexpr (std::is_convertible_v<T, std::string>) {
+        return std::string(std::forward<T>(v));
+    } else {
+        return v ? std::string(*v) : std::string();
+    }
 }
 
 lv_obj_t* Label(lv_obj_t* parent, const lv_font_t* font, uint32_t color, const char* text) {
@@ -144,8 +156,9 @@ bool TelixScreen::Fetch(Status& out) {
         ESP_LOGW(TAG, "status: can't connect");
         return false;
     }
-    int code = http->GetStatusCode();
-    std::string body = code == 200 ? http->ReadAll() : "";
+    auto status = http->GetStatusCode();
+    int code = status ? *status : -1;
+    std::string body = code == 200 ? AsString(http->ReadAll()) : std::string();
     http->Close();
     if (code != 200 || body.empty() || body.size() > kMaxBody) {
         ESP_LOGW(TAG, "status: HTTP %d, %u bytes", code, (unsigned)body.size());
