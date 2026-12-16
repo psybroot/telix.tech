@@ -8,6 +8,21 @@ small bridge only for first introductions. There are no accounts: a device is it
 trust comes from pairing: tap a device under **Nearby** on the same network, type a six-digit code
 shown by your other device, or scan a QR code or open a link.
 
+## Use it: nothing to install
+
+1. Open **[telix.tech](https://telix.tech)** in any modern browser (Safari, Chrome, Firefox, Edge;
+   phone, tablet or computer), type your name and this device's name, and tap **Save**. No app, no
+   account, no email: the browser makes its own key, which never leaves it.
+2. Tap **+ Add a device**. It shows a QR code and a six-digit code.
+3. On your other device, open telix.tech, tap **Have a code?** and type the code; then tap **Allow**
+   on the first. They're linked, on any network. Drag a file onto a device, or tap **Send text**.
+
+Each browser is its own device (Safari and Chrome on one computer are two), and a private window
+forgets its key when closed, so use a normal one. For an always-on computer at home there's an
+optional one-command node: see [Run a node](docs/run-a-node.md).
+
+## What's in this repository
+
 This repository holds the open-source parts of Telix:
 
 | Folder | What it is |
