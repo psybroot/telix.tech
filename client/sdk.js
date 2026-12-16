@@ -67,6 +67,13 @@ const kindOf = (k) => (k === "friend" ? "contact" : k);
 const contactsIn = (x) => cleanContacts(x?.contacts ?? x?.friends);
 const withOldNames = (state) => ({ ...state, friends: state.contacts });
 
+/** The 4-digit code both screens show when pairing nearby: from the invite's secret and
+ *  both device IDs, so a substituted invite shows a different code. */
+async function nearbyCode(token, inviter, invitee) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(`telix-nearby:${token}:${inviter}:${invitee}`)));
+  return String(((h[0] << 16) | (h[1] << 8) | h[2]) % 10000).padStart(4, "0");
+}
+
 // ---------- storage ----------
 
 /** Key-value store in IndexedDB (the default in browsers). */
@@ -283,6 +290,62 @@ export class Telix extends EventTarget {
 
   cancelInvite(token) {
     this.invites.delete(token);
+  }
+
+  // ---------- Nearby: devices on the same network, paired with a tap ----------
+  // The bridge groups devices that reach it from the same public address (a home or
+  // office network) and that turned Nearby on. Tapping one sends it a one-time invite
+  // that only it can use; both screens show the same 4-digit code, and the other
+  // person accepts. The code depends on the invite's secret and both device IDs, so a
+  // substituted invite shows a different code.
+
+  /** Show this device to others on the same network, or stop. kind: e.g. "Firefox on Mac". */
+  setNearby(on = true, { name, kind = "" } = {}) {
+    const s = this.mesh.server;
+    if (!s) return;
+    this._nearbyOn = !!on;
+    s.onNearby = (peers) => { this._nearbyPeers = peers; this._emit("nearby", { peers: this.nearby() }); };
+    s.onNearbyPair = (from, data) => this._onNearbyPair(from, data);
+    s.setNearby(on ? { name: cleanName(name ?? this.me.name, "Device").slice(0, 40), kind: String(kind).slice(0, 40) } : null);
+    if (!on) { this._nearbyPeers = []; this._emit("nearby", { peers: [] }); }
+  }
+
+  /** Devices visible nearby: { id, name, kind, paired } (paired: already one of yours). */
+  nearby() {
+    const mine = new Set(this.state.devices.map((d) => d.id));
+    return (this._nearbyPeers ?? [])
+      .filter((p) => p && ID_RE.test(p.id) && p.id !== this.mesh.id)
+      .map((p) => ({ id: p.id, name: cleanName(p.name, "Device"), kind: typeof p.kind === "string" ? p.kind.slice(0, 40) : "", paired: mine.has(p.id) }));
+  }
+
+  /** Offer to pair a nearby device as one of yours. Resolves { code, cancel }:
+   *  show the code; the other device shows the same one and asks its person. */
+  async pairNearby(id) {
+    if (!this.mesh.server) throw new Error("Not connected to the bridge");
+    const inv = this.createInvite("device", "https://telix.tech/", { onlyFrom: id });
+    const code = await nearbyCode(inv.token, this.mesh.id, id);
+    this.mesh.server.nearbyPair(id, { op: "offer", url: inv.url });
+    return { code, token: inv.token, cancel: () => this.cancelInvite(inv.token) };
+  }
+
+  async _onNearbyPair(from, data) {
+    if (!this._nearbyOn || !ID_RE.test(from) || !data || typeof data !== "object") return;
+    if (data.op === "offer") {
+      const invite = typeof data.url === "string" ? parseInvite(data.url) : null;
+      // Only an invite made by the sender itself, for one of its devices.
+      if (!invite || invite.inviter !== from || invite.kind !== "device") return;
+      if (this.state.devices.some((d) => d.id === from)) return;   // already yours
+      const code = await nearbyCode(invite.token, from, this.mesh.id);
+      const name = this.nearby().find((p) => p.id === from)?.name ?? invite.name;
+      let answered = false;
+      this._emit("nearby-request", {
+        from, name, code,
+        accept: async (opts) => { if (answered) return; answered = true; return this.acceptInvite(invite, opts); },
+        decline: () => { if (answered) return; answered = true; this.mesh.server?.nearbyPair(from, { op: "decline" }); },
+      });
+    } else if (data.op === "decline") {
+      this._emit("nearby-declined", { from, name: this.nearby().find((p) => p.id === from)?.name ?? "That device" });
+    }
   }
 
   /** Use an invite (from parseInvite). Resolves { kind, name } once paired. */
