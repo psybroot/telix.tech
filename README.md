@@ -57,6 +57,12 @@ This repository holds the open-source parts of Telix:
 - **Threads:** direct, encrypted WebRTC links between devices.
 - **Anchors:** always-on nodes with a public address that hold the web steady.
 - **Peers:** everyone else, from browser tabs to home machines behind routers.
+- **MCP server:** every node serves the Model Context Protocol, so Claude Desktop or Claude Code
+  can list your devices, send them text and ask their AI. Off until you turn it on, limited by a
+  policy file, every call in a hash-chained audit log ([guide](docs/mcp.md)).
+- **MCP routing (in progress):** a node connects to other MCP servers and to the tools on your
+  other devices, and routes each call over the encrypted mesh, checked against policy and logged at
+  both ends.
 
 Each device keeps a bounded number of links (about `k × log2(N)`), and messages hop towards their
 target by XOR distance, so the mesh grows with log N rather than N. Simulated with 1,000 peers:
