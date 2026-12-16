@@ -168,8 +168,15 @@ export class SignalServer {
               if (first) { first = false; resolve({ peers }); }
               else onSample(peers);
               if (this.watching.length) this.#send({ type: "watch", ids: this.watching }); // after a reconnect
+              if (this.nearbyInfo) this.#send({ type: "nearby", info: this.nearbyInfo });
               break;
             }
+            case "nearby":
+              this.onNearby?.(Array.isArray(msg.peers) ? msg.peers : []);
+              break;
+            case "nearby-pair":
+              this.onNearbyPair?.(msg.from, msg.data);
+              break;
             case "sample":
               onSample(Array.isArray(msg.peers) ? msg.peers : []);
               break;
@@ -210,6 +217,18 @@ export class SignalServer {
   watch(ids) {
     this.watching = [...new Set(ids)].slice(0, 500);
     this.#send({ type: "watch", ids: this.watching });
+  }
+
+  /** Show this device to others on the same network ({ name, kind }), or stop (null).
+   *  The bridge then sends the list of the others with onNearby. */
+  setNearby(info) {
+    this.nearbyInfo = info || null;
+    this.#send({ type: "nearby", info: this.nearbyInfo });
+  }
+
+  /** A pairing message to a device in Nearby; the bridge passes it on only on the same network. */
+  nearbyPair(to, data) {
+    this.#send({ type: "nearby-pair", to, data });
   }
 
   /** Ask for a fresh starting sample (e.g. after losing every thread). */

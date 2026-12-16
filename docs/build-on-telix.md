@@ -64,6 +64,23 @@ An invite works once, for 15 minutes, and the inviting device has to stay online
 Its secret is in the URL's `#fragment`, which browsers never send to servers. When pairing
 completes, both sides get a `paired` event.
 
+### Nearby: pair with a tap on the same network
+
+Devices that reach the bridge from the same public address (one home or office network) and turn Nearby on see each other, so pairing needs no link or QR code:
+
+```js
+telix.setNearby(true, { kind: "Firefox on Mac" });         // show this device here; false hides it
+telix.addEventListener("nearby", () => render(telix.nearby())); // [{ id, name, kind, paired }]
+
+const { code, cancel } = await telix.pairNearby(id);         // show `code`
+telix.addEventListener("nearby-request", ({ detail }) => {   // on the other device
+  // detail: { from, name, code, accept(), decline() }. Ask the person to check
+  // that both screens show the same code, then call accept().
+});
+```
+
+The offer is a one-time invite that only the tapped device can use, sent through the bridge only between two visible devices on the same network. The 4-digit code comes from the invite's secret and both device IDs, so if anyone swapped the invite on the way, the codes would differ. The bridge groups devices by a hash of their address (salted daily) and never stores it. Nearby pairs your own devices; add contacts with an invite as before.
+
 ## Devices, contacts and presence
 
 ```js
