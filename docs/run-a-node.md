@@ -59,6 +59,9 @@ TELIX_DL=file://$PWD/../dist sh ../dist/install.sh --join "<the link>"
 
 ### The pairing link
 
+Browsers can pair with each other by a six-digit code (**+ Add a device** shows it, **Have a code?**
+takes it) or under **Nearby**; a node still pairs with a link, or with `telix node pair` below.
+
 1. On [telix.tech](https://telix.tech), open **My devices → + Add a device** and copy the link.
 2. Run the install with it straight away. A link works **once, for 15 minutes**, and only while
    Telix stays open in the browser tab that made it. You can close the "Add a device" box, but
