@@ -29,6 +29,8 @@ This repository holds the open-source parts of Telix:
   with `telix node install`.
 - **[Use your devices from Claude](docs/mcp.md)**: let Claude Desktop or Claude Code on that
   computer use your devices (MCP), off until you turn it on, with every call recorded.
+- **[Federated learning with Flower](flower/README.md)**: train one model across your devices
+  without moving their data: `telix fl start` on one, `telix fl join` on the others.
 - **[Architecture](docs/architecture.md)**: the parts of Telix and how they fit together.
 - **[Decision log](docs/decisions/README.md)**: why Telix is built the way it is, one record per
   decision.
