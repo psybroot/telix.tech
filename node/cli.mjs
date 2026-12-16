@@ -14,12 +14,14 @@
 //   telix node mcp on|off|status   let AI apps on this computer use your devices (MCP, off by default)
 //   telix node mcp                 the MCP server itself (stdio), for Claude Desktop / Claude Code
 //   telix node audit [verify|export] list, check or export the record of MCP calls
+//   telix fl start|join|off         federated learning with Flower across your devices
 //   telix version | help
 //
 // Works the same from an installed copy (~/.telix/app) and from a git checkout
 // (node node/cli.mjs node install), so the admin Mac can test it straight from the repo.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { connect as netConnect, createServer as createNetServer } from "node:net";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, copyFile, mkdir, readdir, readFile, rm, symlink, unlink, writeFile, lstat } from "node:fs/promises";
@@ -748,6 +750,201 @@ async function cmdAudit(opts) {
 }
 
 
+// ---------------------------------------------------------------- federated learning (Flower)
+// "telix fl": train one model across your devices with Flower (flower.ai), each device on
+// its own data. Flower's coordinator (the SuperLink) runs on one device and listens on
+// localhost only; your other devices reach it through an encrypted Telix tunnel, so no
+// port is opened on any router. See flower/README.md.
+
+const FL_DIR = join(DATA_DIR, "fl");
+const FL_PORT = 8000;          // the SuperLink (Flower 1.45+ serves everything on one port)
+const FL_LOCAL_PORT = 18000;   // where a joining device reaches it, through Telix
+
+/** The Python that runs Flower: --python, else our own venv (made on first use). */
+async function flPython(opts) {
+  const bin = (py, name) => join(dirname(py), isWin ? `${name}.exe` : name);
+  const has = (py) => run(py, ["-c", "import flwr, numpy, sklearn"]).ok;
+  if (opts.python) {
+    if (!has(opts.python)) fail(`${opts.python} can't import flwr, numpy and scikit-learn; install them there (pip install flwr scikit-learn)`);
+    return { python: opts.python, bin: (n) => bin(opts.python, n) };
+  }
+  const venv = join(FL_DIR, "venv");
+  const py = isWin ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python");
+  if (!existsSync(py) || !has(py)) {
+    const sys = ["python3", "python", ...(isWin ? ["py"] : [])].find((p) => run(p, ["--version"]).ok);
+    if (!sys) fail("Flower needs Python 3.10 or later; install it from python.org (or your package manager) and run this again");
+    say(`Setting up Flower in ${venv} (once; a few minutes)…`);
+    const mk = run(sys, ["-m", "venv", venv]);
+    if (!mk.ok) fail(`couldn't make a Python environment: ${mk.err}${isWin || isMac ? "" : "\n(on Debian or Ubuntu: sudo apt install python3-venv)"}`);
+    const pip = spawnSync(py, ["-m", "pip", "install", "--quiet", "--disable-pip-version-check", "flwr>=1.45", "numpy>=1.26", "scikit-learn>=1.3"], { stdio: "inherit" });
+    if (pip.status !== 0 || !has(py)) fail("installing Flower failed (see above)");
+  }
+  return { python: py, bin: (n) => bin(py, n) };
+}
+
+/** Make sure the node runs with this tunnel setting; restart it (once) if not. */
+async function flTunnel(kind, entry) {
+  let h = await health();
+  for (let i = 0; !h && i < 10; i++) { await sleep(1000); h = await health(); }
+  if (!h) fail("the Telix node isn't running here; set it up first with  telix node install");
+  const have = h.tunnels?.[kind]?.map(String) ?? null;
+  if (have?.includes(String(entry))) return h;
+  const cfg = await loadConfig();
+  const envKey = kind === "expose" ? "TELIX_EXPOSE" : "TELIX_FORWARD";
+  const list = (cfg.env?.[envKey] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!list.includes(String(entry))) list.push(String(entry));
+  cfg.env = { ...(cfg.env ?? {}), [envKey]: list.join(",") };
+  cfg.fl = { ...(cfg.fl ?? {}), [kind]: String(entry) };
+  await saveConfig(cfg);
+  const b = backend();
+  if (!b.state().installed) fail(`added ${envKey}=${list.join(",")} to ${CONFIG_FILE}; restart your node (telix node run) and run this again`);
+  say(kind === "expose" ? `Letting your devices reach port ${entry} here (restarting the node)…` : `Adding a tunnel ${entry} (restarting the node)…`);
+  b.restart();
+  for (let i = 0; i < 40; i++) {
+    await sleep(1000);
+    const n = await health();
+    if (n?.tunnels?.[kind]?.map(String).includes(String(entry)) && n.links > 0) return n;
+  }
+  fail("the node didn't come back with the tunnel; see  telix node logs");
+}
+
+/** Run a Flower process, showing only the lines that matter (all of them with --verbose). */
+function flSpawn(cmd, args, { env, verbose, show = () => false, onLine } = {}) {
+  const p = spawn(cmd, args, { env: { ...process.env, FLWR_TELEMETRY_ENABLED: "0", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  let buf = "";
+  const each = (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
+      buf = buf.slice(i + 1);
+      onLine?.(line);
+      if (verbose || show(line)) say(line);
+    }
+  };
+  p.stdout.on("data", each);
+  p.stderr.on("data", each);
+  return p;
+}
+
+/** Flower's real errors, not uvicorn's "uvicorn.error" logger name on every line. */
+const flErrors = (l) => /^ERROR|Traceback|Exception:/.test(l);
+
+const portOpen = (port) => new Promise((resolve) => {
+  const s = netConnect(port, "127.0.0.1");
+  s.once("connect", () => { s.destroy(); resolve(true); });
+  s.once("error", () => resolve(false));
+});
+
+const freePort = () => new Promise((resolve) => {
+  const srv = createNetServer().listen(0, "127.0.0.1", () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
+});
+
+const flParts = (opts) => {
+  const m = String(opts.part ?? "").match(/^(\d+)\/(\d+)$/);
+  if (!m || Number(m[1]) >= Number(m[2]) || Number(m[2]) < 2) return null;
+  return { id: Number(m[1]), of: Number(m[2]) };
+};
+
+/** telix fl start: the coordinator. Starts Flower, trains with this device as part 0, waits
+ *  for the others (telix fl join), prints how much better they did together, and stops. */
+async function cmdFlStart(opts) {
+  const devices = Number(opts.devices ?? 3);
+  const rounds = Number(opts.rounds ?? 10);
+  const port = Number(opts.port ?? FL_PORT);
+  if (!(devices >= 2 && devices <= 10)) fail("--devices: between 2 and 10 (this one included)");
+  const h = await flTunnel("expose", port);
+  const fl = await flPython(opts);
+
+  const app = join(FL_DIR, "app");
+  const { FL_APP } = await import("./fl-app.mjs");
+  for (const [f, text] of Object.entries(FL_APP)) {
+    await mkdir(dirname(join(app, f)), { recursive: true });
+    await writeFile(join(app, f), text);
+  }
+  const home = join(FL_DIR, "flwr");
+  await mkdir(home, { recursive: true });
+  await writeFile(join(home, "config.toml"),
+    `[superlink]\ndefault = "telix"\n\n[superlink.telix]\naddress = "127.0.0.1:${port}"\ninsecure = true\n`);
+  const env = { FLWR_HOME: home };
+  const kids = [];
+  const stop = () => kids.forEach((k) => k.kill());
+  process.on("exit", stop);
+  process.on("SIGINT", () => { stop(); process.exit(130); });
+
+  if (await portOpen(port)) fail(`port ${port} is already in use here (another Flower SuperLink?); pick another with --port`);
+  // Flower's own connections stay on this machine (--insecure is about localhost only);
+  // everything between devices goes through Telix, encrypted end to end.
+  kids.push(flSpawn(fl.bin("flower-superlink"), ["--insecure", "--host", "127.0.0.1", "--port", String(port), "--database", ":flwr-in-memory:"],
+    { env, verbose: opts.verbose, show: flErrors }));
+  for (let i = 0; i < 60 && !(await portOpen(port)); i++) await sleep(500);
+  if (!(await portOpen(port))) fail("Flower's SuperLink didn't start (run again with --verbose)");
+  kids.push(flSpawn(fl.bin("flower-supernode"), ["--insecure", "--superlink", `127.0.0.1:${port}`, "--port", String(await freePort()),
+    "--node-config", `partition-id=0 num-partitions=${devices}`], { env, verbose: opts.verbose, show: flErrors }));
+
+  const name = /\s/.test(h.name) ? `"${h.name}"` : h.name;
+  say(`Flower is running on ${h.name}, which trains as device 0 of ${devices}.`);
+  say(`On each of your other ${devices - 1} device${devices === 2 ? "" : "s"}, run one of:`);
+  for (let k = 1; k < devices; k++) say(`  telix fl join ${name} --part ${k}/${devices}`);
+  say("");
+
+  let result = null;
+  const runner = flSpawn(fl.bin("flwr"), ["run", app, "telix", "--stream", "--run-config", `min-devices=${devices} num-server-rounds=${rounds}`], {
+    env, verbose: opts.verbose,
+    show: (l) => !/^(INFO|WARNING|DEBUG) ?:/.test(l) && !/^\s*$/.test(l) && !/^TELIX_FL_RESULT/.test(l) || /\[ROUND \d+\/\d+\]/.test(l),
+    onLine: (l) => { const m = l.match(/^TELIX_FL_RESULT (.*)$/); if (m) result = JSON.parse(m[1]); },
+  });
+  const code = await new Promise((r) => runner.on("exit", r));
+  stop();
+  if (!result) fail(`the training run didn't finish (exit ${code}); run again with --verbose`);
+  process.exit(0);
+}
+
+/** telix fl join <device>: train here, with the coordinator on another of your devices. */
+async function cmdFlJoin(opts) {
+  const to = opts._.slice(2).join(" ");
+  const part = flParts(opts);
+  if (!to || !part) fail('usage: telix fl join <device running "telix fl start"> --part 1/3   (its own number, then how many devices)');
+  const port = Number(opts.port ?? FL_PORT);
+  const local = Number(opts["local-port"] ?? FL_LOCAL_PORT);
+  const state = readJson(join(DATA_DIR, "state.json"));
+  if (state?.devices && !state.devices.some((d) => d.name === to)) {
+    fail(`no device called "${to}" in your devices (${state.devices.map((d) => d.name).join(", ")})`);
+  }
+  await flTunnel("forward", `${local}=${to}:${port}`);
+  const fl = await flPython(opts);
+  say(`Training here as device ${part.id} of ${part.of}, with Flower on ${to} (through Telix). Ctrl+C stops.`);
+  let trained = 0, failures = 0;
+  const p = flSpawn(fl.bin("flower-supernode"), ["--insecure", "--superlink", `127.0.0.1:${local}`, "--port", String(await freePort()),
+    "--node-config", `partition-id=${part.id} num-partitions=${part.of}`],
+  { env: { FLWR_HOME: join(FL_DIR, "flwr") }, verbose: opts.verbose, show: flErrors,
+    onLine: (l) => {
+      if (/Receiving: train message/.test(l)) say(`Round ${++trained}: training on this device's own digits; sending back only the weights.`);
+      if (/Connection attempt failed/.test(l)) failures++; else if (/Sent successfully|Received successfully/.test(l)) failures = 0;
+      // Once we've trained, Flower on the coordinator going away means the run is over.
+      if (trained && failures >= 3) { say(`Flower on ${to} has finished. Done.`); p.kill(); }
+      else if (!trained && failures === 3) say(`Waiting for Flower on ${to} (run "telix fl start" there)…`);
+    } });
+  process.on("SIGINT", () => { p.kill(); process.exit(130); });
+  await new Promise((r) => p.on("exit", r));
+  process.exit(0);
+}
+
+/** telix fl off: remove the tunnels "telix fl" added, and restart the node. */
+async function cmdFlOff() {
+  const cfg = await loadConfig();
+  if (!cfg.fl) return say("telix fl hasn't changed this node's settings.");
+  for (const [kind, entry] of Object.entries(cfg.fl)) {
+    const key = kind === "expose" ? "TELIX_EXPOSE" : "TELIX_FORWARD";
+    const rest = (cfg.env?.[key] ?? "").split(",").map((s) => s.trim()).filter((s) => s && s !== entry);
+    if (rest.length) cfg.env[key] = rest.join(","); else delete cfg.env?.[key];
+  }
+  delete cfg.fl;
+  await saveConfig(cfg);
+  if (backend().state().installed) { backend().restart(); say("Removed the Flower tunnel and restarted the node."); }
+  else say("Removed the Flower tunnel; restart your node to apply it.");
+}
+
 function usage() {
   say(`telix ${APP_INFO?.version ?? VERSION}
 
@@ -772,6 +969,9 @@ Usage:
   telix node mcp status            show what's allowed
   telix node audit [verify|export] list, check or export the record of MCP calls
   telix node mcp                   the MCP server itself (stdio), for Claude Desktop / Claude Code
+  telix fl start [--devices 3]     federated learning: run Flower here and train with your devices
+  telix fl join <device> --part 1/3  train here too, with Flower on that device (through Telix)
+  telix fl off                     remove the tunnel "telix fl" added
   telix version`);
 }
 
@@ -787,6 +987,8 @@ const commands = {
 
 if (group === "version" || opts.version) {
   say(APP_INFO?.version ?? VERSION);
+} else if (group === "fl" && { start: cmdFlStart, join: cmdFlJoin, off: cmdFlOff }[cmd]) {
+  ({ start: cmdFlStart, join: cmdFlJoin, off: cmdFlOff })[cmd](opts).catch((err) => fail(err.message));
 } else if (group === "node" && commands[cmd]) {
   commands[cmd](opts).catch((err) => fail(err.message));
 } else {

@@ -410,6 +410,7 @@ async function main() {
       devices: telix.devices().length,
       ai,
       mcp: mcp.enabled() ? "on" : "off",
+      tunnels: { expose: config.expose, forward: config.forward.map((f) => `${f.localPort}=${f.device}:${f.remotePort}`) },
       dns: doh ? { overHttps: true, ...doh.stats } : { overHttps: false },
       uptimeSec: Math.round((Date.now() - startedAt) / 1000),
       clock: { offsetMs: mesh.clockOffsetMs, ok: !mesh.clockSkewed },
