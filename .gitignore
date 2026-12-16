@@ -9,3 +9,4 @@ node/.env
 
 # Downloadable builds written by node/build.mjs
 dist/
+__pycache__/
