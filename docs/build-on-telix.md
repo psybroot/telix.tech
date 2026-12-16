@@ -79,6 +79,18 @@ telix.addEventListener("nearby-request", ({ detail }) => {   // on the other dev
 });
 ```
 
+Nearby depends on devices reaching the bridge from the same address, which iCloud Private Relay, VPNs and mobile data break. Pairing by code works everywhere:
+
+```js
+const { code } = await telix.openPairCode();                 // show "482 913" (10 minutes, one use)
+telix.addEventListener("pair-code-request", ({ detail }) => { // { from, name, kind, allow(), deny() }
+  if (confirm(`${detail.name} wants to join your devices`)) detail.allow(); else detail.deny();
+});
+await telix.joinWithCode("482913", { kind: "Safari on iPhone" }); // on the new device
+```
+
+The bridge keeps the code for 10 minutes, deletes it once used, and limits wrong tries. The device that showed it allows the new one, then sends the same one-time invite as Nearby.
+
 The offer is a one-time invite that only the tapped device can use, sent through the bridge only between two visible devices on the same network. The 4-digit code comes from the invite's secret and both device IDs, so if anyone swapped the invite on the way, the codes would differ. The bridge groups devices by a hash of their address (salted daily) and never stores it. Nearby pairs your own devices; add contacts with an invite as before.
 
 ## Devices, contacts and presence
