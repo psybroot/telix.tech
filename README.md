@@ -5,7 +5,8 @@
 Telix is a peer-to-peer cloud. Phones, laptops, home computers and servers link to each other
 directly over encrypted WebRTC connections, find each other through a Kademlia-style mesh, and use a
 small bridge only for first introductions. There are no accounts: a device is its own key pair, and
-trust comes from pairing by QR code or link.
+trust comes from pairing: tap a device under **Nearby** on the same network, type a six-digit code
+shown by your other device, or scan a QR code or open a link.
 
 This repository holds the open-source parts of Telix:
 
