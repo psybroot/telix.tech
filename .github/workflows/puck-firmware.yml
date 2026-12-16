@@ -30,11 +30,13 @@ jobs:
           cd /tmp/xiaozhi
           python3 scripts/build.py telix/telix-puck --name telix-puck
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp build/merged-binary.bin "$GITHUB_WORKSPACE/out/telix-puck-merged.bin" 2>/dev/null || true
-          cp build/xiaozhi.bin "$GITHUB_WORKSPACE/out/telix-puck-app.bin" 2>/dev/null || true
-          ls -la build/*.bin releases 2>/dev/null || true
-          find releases -name '*.zip' -exec cp {} "$GITHUB_WORKSPACE/out/" \; 2>/dev/null || true
-          cp "$GITHUB_WORKSPACE/puck/firmware/LICENSE-xiaozhi-esp32" "$GITHUB_WORKSPACE/out/"
+          cp build/xiaozhi.bin "$GITHUB_WORKSPACE/out/telix-puck-app.bin"
+          cp build/ota_data_initial.bin build/generated_assets.bin "$GITHUB_WORKSPACE/out/"
+          cp build/bootloader/bootloader.bin build/partition_table/partition-table.bin "$GITHUB_WORKSPACE/out/"
+          cp build/merged-binary.bin "$GITHUB_WORKSPACE/out/telix-puck-merged-ERASES-SETTINGS.bin"
+          cp "$GITHUB_WORKSPACE/puck/firmware/flash.sh" "$GITHUB_WORKSPACE/puck/firmware/LICENSE-xiaozhi-esp32" "$GITHUB_WORKSPACE/out/"
+          (cd "$GITHUB_WORKSPACE/out" && sha256sum *.bin > SHA256SUMS)
+          ls -la "$GITHUB_WORKSPACE/out"
       - uses: actions/upload-artifact@v4
         with:
           name: telix-puck-firmware
