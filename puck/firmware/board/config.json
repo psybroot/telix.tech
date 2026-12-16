@@ -1,0 +1,15 @@
+{
+    "manufacturer": "telix",
+    "type": "telix-puck",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "telix-puck",
+            "sdkconfig_append": [
+                "CONFIG_USE_WECHAT_MESSAGE_STYLE=n",
+                "CONFIG_BOARD_TYPE_TELIX_PUCK=y",
+                "CONFIG_USE_DEVICE_AEC=y"
+            ]
+        }
+    ]
+}

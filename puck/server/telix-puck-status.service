@@ -1,0 +1,13 @@
+# Telix Puck status (see telix-puck-status). setup.sh installs this with @@USER@@ filled in.
+[Unit]
+Description=Telix Puck status for the Puck's Telix screens
+After=network-online.target
+
+[Service]
+User=@@USER@@
+ExecStart=/usr/local/bin/telix-puck-status
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

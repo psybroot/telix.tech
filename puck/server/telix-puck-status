@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Telix Puck status: what the Puck's Telix screens show.
+
+Every 30 seconds, asks this computer's Telix node (its local MCP endpoint, the same one
+Claude uses) for node_status and devices_list, and writes a small summary to
+/var/lib/telix-puck/status.json. nginx serves that file to the Puck under its secret path
+(nginx-puck.conf), over TLS. Nothing else is read or sent.
+
+Runs as the user that runs the Telix node (it reads ~/.telix/mcp-token). Needs MCP on:
+telix node mcp on. Each read is two MCP calls, so the node's audit log gets four lines a minute.
+"""
+import json, os, sys, time, urllib.request
+
+PORT = int(os.environ.get("TELIX_HTTP_PORT", "7070"))
+OUT = os.environ.get("PUCK_STATUS_FILE", "/var/lib/telix-puck/status.json")
+EVERY = int(os.environ.get("PUCK_STATUS_EVERY", "30"))
+TOKEN_FILE = os.path.expanduser("~/.telix/mcp-token")
+
+
+def call(tool, token):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": tool, "arguments": {}}}).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}/mcp", data=body, headers={
+        "content-type": "application/json", "authorization": f"Bearer {token}",
+        "host": f"127.0.0.1:{PORT}", "user-agent": "telix-puck-status"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        res = json.load(r)["result"]
+    if res.get("isError"):
+        raise RuntimeError(res["content"][0]["text"])
+    if res.get("structuredContent") is not None:
+        return res["structuredContent"]
+    return json.loads(res["content"][0]["text"])
+
+
+def summary(token):
+    st = call("node_status", token)
+    dev = call("devices_list", token)
+    devices = [{"name": str(d.get("name", "?"))[:24], "online": bool(d.get("online")),
+                "me": bool(d.get("me")), "ai": "ai" in (d.get("offers") or [])}
+               for d in dev.get("devices", [])][:12]
+    return {"v": 1, "at": int(time.time()), "name": str(st.get("name", "node"))[:24],
+            "links": int(st.get("links", 0)), "ai": str(st.get("ai", ""))[:3] == "on ",
+            "online": sum(1 for d in devices if d["online"]), "total": len(devices),
+            "devices": devices}
+
+
+def write(obj):
+    tmp = OUT + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, separators=(",", ":"))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, OUT)
+
+
+def main():
+    while True:
+        try:
+            with open(TOKEN_FILE) as f:
+                token = f.read().strip()
+            write(summary(token))
+        except Exception as e:  # keep the last good file; the Puck shows its age
+            print(f"telix-puck-status: {e}", file=sys.stderr, flush=True)
+        time.sleep(EVERY)
+
+
+if __name__ == "__main__":
+    main()

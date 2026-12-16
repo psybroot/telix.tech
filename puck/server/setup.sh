@@ -126,6 +126,15 @@ ln -sf /etc/nginx/sites-available/telix-puck /etc/nginx/sites-enabled/telix-puck
 nginx -t
 systemctl reload nginx || systemctl restart nginx
 
+say "status for the Puck's Telix screens"
+NODE_USER=${TELIX_USER:-${SUDO_USER:-telix}}
+install -m 755 "$HERE/telix-puck-status" /usr/local/bin/telix-puck-status
+install -d -m 755 -o "$NODE_USER" /var/lib/telix-puck
+sed -e "s|@@USER@@|$NODE_USER|g" "$HERE/telix-puck-status.service" > /etc/systemd/system/telix-puck-status.service
+systemctl daemon-reload
+systemctl enable --now telix-puck-status
+echo "reads $NODE_USER's Telix node every 30 s (needs: telix node mcp on)"
+
 say "starting the voice server (the first start downloads about 3 GB of images)"
 cd "$PUCK_DIR"
 docker compose pull
