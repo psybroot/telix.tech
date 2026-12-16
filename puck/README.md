@@ -17,6 +17,26 @@ a 466 × 466 round AMOLED touch screen, two microphones with echo cancellation, 
 sensor and a battery connector. The xiaozhi firmware supports it as
 `waveshare/esp32-s3-touch-amoled-1.75`.
 
+## Telix screen (firmware)
+
+`firmware/` adds a **Telix Puck** board to the xiaozhi-esp32 firmware (v2.6.0, MIT): the same
+hardware set-up as Waveshare's 1.75C board, plus a Telix screen on top of the xiaozhi face.
+
+- **Swipe left or right** on the screen to show or hide it: a live map of your Telix web (your
+  devices, which are online, threads to the home node) with anchor sockets on the edge. Voice keeps
+  working underneath. The device also offers an MCP tool, `self.telix.show_network`.
+- **Data** comes from `server/telix-puck-status` on the home node: every 30 s it reads the node's
+  own MCP endpoint (node_status, devices_list) and writes `/var/lib/telix-puck/status.json`, which
+  nginx serves under the Puck's secret path. The Puck works the address out from the check-in
+  (OTA) address it already has, so there's nothing new to set. Needs `telix node mcp on`.
+- **Build**: GitHub Actions (`.github/workflows/puck-firmware.yml`) builds it with ESP-IDF v6.0.1;
+  download the `telix-puck-firmware` artifact from the run.
+- **Flash** over USB with esptool (no Chrome needed): `sh flash.sh /dev/cu.usbmodemXXXX` from the
+  unzipped artifact. The first run saves a full backup (`puck-backup.bin`); it then writes only the
+  app, its assets and the boot selector, so Wi-Fi and the check-in address are kept. To go back:
+  `python3 -m esptool --chip esp32s3 -p PORT write-flash 0x0 puck-backup.bin`.
+- **Not yet**: the "approve what Claude does" screen (needs a confirm queue in the node's MCP).
+
 ## How it works
 
 ```
