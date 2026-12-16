@@ -328,7 +328,82 @@ export class Telix extends EventTarget {
     return { code, token: inv.token, cancel: () => this.cancelInvite(inv.token) };
   }
 
+  // ---------- Pairing by code: works on any network ----------
+  // One device asks the bridge for a six-digit code (10 minutes, one use); the new device
+  // types it. The bridge introduces the two; the first device's person allows it, and it
+  // then sends the same one-time invite as Nearby, which the new device accepts.
+
+  _codeHandlers() {
+    const s = this.mesh.server;
+    s.onNearbyPair ??= (from, data) => this._onNearbyPair(from, data);
+    s.onPairCode = (msg) => {
+      if (msg.type === "pair-code") this._codeWait?.resolve(msg);
+      else if (msg.type === "pair-code-join") {
+        if (!ID_RE.test(msg.from) || this.state.devices.some((d) => d.id === msg.from)) return;
+        const name = cleanName(msg.name, "A device");
+        let answered = false;
+        this._emit("pair-code-request", {
+          from: msg.from, name, kind: typeof msg.kind === "string" ? msg.kind.slice(0, 40) : "",
+          allow: async () => { if (answered) return; answered = true; return this.pairNearby(msg.from); },
+          deny: () => { if (answered) return; answered = true; this.mesh.server?.nearbyPair(msg.from, { op: "decline" }); },
+        });
+      } else if (msg.type === "pair-code-ok") {
+        if (this._codeJoin && ID_RE.test(msg.to)) this._codeJoin.inviter = msg.to;
+      } else if (msg.type === "pair-code-error") {
+        const j = this._codeJoin; this._codeJoin = null;
+        j?.reject(new Error(typeof msg.reason === "string" ? msg.reason.slice(0, 200) : "That code didn't work."));
+      }
+    };
+  }
+
+  /** Show a code another device can type to join this one's devices. Resolves { code, expires }. */
+  async openPairCode() {
+    if (!this.mesh.server) throw new Error("Not connected to the bridge");
+    this._codeHandlers();
+    const got = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("The bridge didn't answer. Try again.")), 10_000);
+      this._codeWait = { resolve: (m) => { clearTimeout(timer); resolve(m); } };
+    });
+    this.mesh.server.pairCodeOpen();
+    const msg = await got;
+    return { code: String(msg.code), expires: msg.expires };
+  }
+
+  /** Join the devices of the device showing this code. Resolves { kind, name } once paired. */
+  joinWithCode(code, { name, kind = "" } = {}) {
+    if (!this.mesh.server) return Promise.reject(new Error("Not connected to the bridge"));
+    this._codeHandlers();
+    const digits = String(code).replace(/\D/g, "");
+    if (digits.length !== 6) return Promise.reject(new Error("The code has six digits."));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this._codeJoin?.timer === timer) this._codeJoin = null;
+        reject(new Error("No answer. Check the code and that the other device is still showing it."));
+      }, 3 * 60_000);
+      this._codeJoin = {
+        timer, inviter: null,
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      };
+      this.mesh.server.pairCodeJoin(digits, { name: cleanName(name ?? this.me.name, "Device").slice(0, 40), kind: String(kind).slice(0, 40) });
+    });
+  }
+
   async _onNearbyPair(from, data) {
+    // An offer from the device whose code we typed: accept it, no second question.
+    const j = this._codeJoin;
+    if (j && from === j.inviter && data?.op === "offer") {
+      const invite = typeof data.url === "string" ? parseInvite(data.url) : null;
+      if (!invite || invite.inviter !== from || invite.kind !== "device") return;
+      this._codeJoin = null;
+      try { j.resolve(await this.acceptInvite(invite)); } catch (err) { j.reject(err); }
+      return;
+    }
+    if (j && from === j.inviter && data?.op === "decline") {
+      this._codeJoin = null;
+      j.reject(new Error("The other device didn't allow it."));
+      return;
+    }
     if (!this._nearbyOn || !ID_RE.test(from) || !data || typeof data !== "object") return;
     if (data.op === "offer") {
       const invite = typeof data.url === "string" ? parseInvite(data.url) : null;
