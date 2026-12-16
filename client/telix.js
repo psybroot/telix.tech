@@ -177,6 +177,12 @@ export class SignalServer {
             case "nearby-pair":
               this.onNearbyPair?.(msg.from, msg.data);
               break;
+            case "pair-code":
+            case "pair-code-join":
+            case "pair-code-ok":
+            case "pair-code-error":
+              this.onPairCode?.(msg);
+              break;
             case "sample":
               onSample(Array.isArray(msg.peers) ? msg.peers : []);
               break;
@@ -229,6 +235,16 @@ export class SignalServer {
   /** A pairing message to a device in Nearby; the bridge passes it on only on the same network. */
   nearbyPair(to, data) {
     this.#send({ type: "nearby-pair", to, data });
+  }
+
+  /** Pairing by code: ask for a six-digit code that points at this device… */
+  pairCodeOpen() {
+    this.#send({ type: "pair-code-open" });
+  }
+
+  /** …or type one shown on another device. info: { name, kind }, shown to that device. */
+  pairCodeJoin(code, info) {
+    this.#send({ type: "pair-code-join", code, info });
   }
 
   /** Ask for a fresh starting sample (e.g. after losing every thread). */
