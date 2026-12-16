@@ -103,6 +103,11 @@ or log in again.
 | `telix node pair <name>` | Ask a nearby node to add this one to its devices (no link needed) |
 | `telix node pair --accept <code>` | On that node: accept, typing the code the asking device shows |
 | `telix node pair --pending` | Requests waiting to be accepted here |
+| `telix node mcp on\|off\|status` | Let AI apps on this computer use your devices (MCP), off by default; see [MCP](mcp.md) |
+| `telix node audit [verify\|export]` | List, check or export the record of MCP calls |
+| `telix fl start [--devices 3]` | Federated learning: run Flower here, train as device 0, wait for the others, print the result; see [Flower](../flower/README.md) |
+| `telix fl join <device> --part 1/3` | Train here too, with Flower on that device, through a Telix tunnel |
+| `telix fl off` | Remove the tunnel settings `telix fl` added |
 | `telix version` | The installed version |
 
 ## On the same network (Bonjour)
@@ -214,6 +219,7 @@ On another of your devices:
 ```
 
 `localhost:18000` on that device now reaches port 8000 on `home-node`, wherever both are.
+`telix fl` sets up exactly this for [Flower](../flower/README.md), and restarts the node for you.
 
 ### Reaching a home service from the internet
 
