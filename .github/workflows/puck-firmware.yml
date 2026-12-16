@@ -1,0 +1,41 @@
+# Builds the Telix Puck firmware: xiaozhi-esp32 v2.6.0 plus the Telix board in puck/firmware/.
+# Runs on demand (Actions → Puck firmware → Run workflow) and when puck/firmware changes.
+name: Puck firmware
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["puck/firmware/**", ".github/workflows/puck-firmware.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get xiaozhi-esp32 v2.6.0
+        run: git clone --depth 1 --branch v2.6.0 https://github.com/78/xiaozhi-esp32.git /tmp/xiaozhi
+      - name: Add the Telix board
+        run: |
+          mkdir -p /tmp/xiaozhi/main/boards/telix/telix-puck
+          cp puck/firmware/board/* /tmp/xiaozhi/main/boards/telix/telix-puck/
+          cd /tmp/xiaozhi && git apply "$GITHUB_WORKSPACE/puck/firmware/xiaozhi-v2.6.0.patch"
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd /tmp/xiaozhi
+          python3 scripts/build.py telix/telix-puck --name telix-puck
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp build/merged-binary.bin "$GITHUB_WORKSPACE/out/telix-puck-merged.bin" 2>/dev/null || true
+          cp build/xiaozhi.bin "$GITHUB_WORKSPACE/out/telix-puck-app.bin" 2>/dev/null || true
+          ls -la build/*.bin releases 2>/dev/null || true
+          find releases -name '*.zip' -exec cp {} "$GITHUB_WORKSPACE/out/" \; 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/puck/firmware/LICENSE-xiaozhi-esp32" "$GITHUB_WORKSPACE/out/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telix-puck-firmware
+          path: out/
