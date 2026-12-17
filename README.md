@@ -90,6 +90,10 @@ Telix is in early development. The API may change. Known gaps:
 - **Metadata:** relays can see who talks to whom, message sizes and timing.
 - **Network membership:** anyone who knows a network's name can join it.
 
+## Contact
+
+mail@telix.tech. Bugs and feature requests: [GitHub issues](https://github.com/psybroot/telix.tech/issues). Non-profits: [telix.ngo](https://telix.ngo).
+
 ## Licence
 
 [MIT](LICENSE), © 2026 Psybr Ltd.
