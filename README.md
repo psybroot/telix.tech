@@ -2,6 +2,9 @@
 
 **Your devices on one network, wherever they are.**
 
+The *ix* in Telix stands for **Information eXchange**: every exchange is between your own devices and
+the contacts you choose, allowed by you, and when an AI uses your devices, recorded in a log you can check.
+
 Telix is a peer-to-peer cloud. Phones, laptops, home computers and servers link to each other
 directly over encrypted WebRTC connections, find each other through a Kademlia-style mesh, and use a
 small bridge only for first introductions. There are no accounts: a device is its own key pair, and
